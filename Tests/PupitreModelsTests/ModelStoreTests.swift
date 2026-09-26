@@ -99,6 +99,27 @@ struct ModelStoreTests {
     #expect(s.state(of: a) == .notInstalled)
   }
 
+  /// A cancelled install's late result must not clobber a reinstall that started before it
+  /// finished unwinding: uninstall cancels and clears the run, but the task itself keeps
+  /// running until its `Task.checkCancellation()` fires, and that can land after a fresh
+  /// `install(a)` is already under way.
+  @Test func aStaleCancelledInstallDoesNotClobberAReinstall() async throws {
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("weight.bin", .hang)
+    let s = store(fetcher: fetcher)
+    let first = s.install(a)
+    try await Task.sleep(for: .milliseconds(50))
+    s.uninstall(a)
+    fetcher.set("weight.bin", .data(Fixture.weights))
+    let second = s.install(a)
+    await first.value
+    await second.value
+    guard case .ready = s.state(of: a) else {
+      Issue.record("expected ready, got \(String(describing: s.state(of: a)))")
+      return
+    }
+  }
+
   @Test func activeFallsBackToTheDefaultThenTheFirstInstalledThenNothing() throws {
     _ = try fakeInstalled(a)
     _ = try fakeInstalled(b)

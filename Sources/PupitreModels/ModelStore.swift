@@ -23,6 +23,11 @@ public final class ModelStore {
   /// The user's choice per step, mirrored from defaults so SwiftUI observes it.
   private var chosen: [PipelineStep: String] = [:]
   @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+  /// Bumped every time an id starts a new install or is uninstalled, so a cancelled
+  /// install's progress and result are recognisably stale once superseded: `tasks[id]`
+  /// alone only says "something is running for this id", not "this is the run that is
+  /// reporting in", and a fresh install can start before the old one has unwound.
+  @ObservationIgnored private var generations: [String: Int] = [:]
   @ObservationIgnored private let installer: ModelInstaller
   @ObservationIgnored private let registry: [ModelEntry]
   @ObservationIgnored private let defaultIDs: [PipelineStep: String]
@@ -113,18 +118,20 @@ public final class ModelStore {
     let step = entry.step
     let installer = self.installer
     let hadActive = activeID(for: step) != nil
+    let generation = (generations[id] ?? 0) + 1
+    generations[id] = generation
     states[id] = .downloading(received: 0, total: entry.totalBytes)
     let task = Task { [weak self] in
       let result: Result<URL, any Error>
       do {
         let url = try await installer.install(entry) { [weak self] update in
-          Task { @MainActor in self?.apply(update, to: id) }
+          Task { @MainActor in self?.apply(update, to: id, generation: generation) }
         }
         result = .success(url)
       } catch {
         result = .failure(error)
       }
-      self?.finish(entry, result: result, activate: !hadActive)
+      self?.finish(entry, result: result, activate: !hadActive, generation: generation)
     }
     tasks[id] = task
     return task
@@ -138,12 +145,16 @@ public final class ModelStore {
     guard entry.huggingFace != nil else { return }
     tasks[entry.id]?.cancel()
     tasks[entry.id] = nil
+    // Invalidate any run still unwinding after cancellation, so its late progress or
+    // result (which can arrive after a *new* install has already started) is ignored
+    // instead of clobbering the reinstall.
+    generations[entry.id, default: 0] += 1
     try? FileManager.default.removeItem(at: locations.folder(for: entry.id))
     states[entry.id] = .notInstalled
   }
 
-  private func apply(_ update: InstallProgress, to id: String) {
-    guard tasks[id] != nil else { return }  // finished or removed: a late update is stale
+  private func apply(_ update: InstallProgress, to id: String, generation: Int) {
+    guard generations[id] == generation else { return }  // superseded: a stale update
     switch update {
     case .downloading(let received, let total):
       states[id] = .downloading(received: received, total: total)
@@ -152,8 +163,10 @@ public final class ModelStore {
     }
   }
 
-  private func finish(_ entry: ModelEntry, result: Result<URL, any Error>, activate: Bool) {
-    guard tasks[entry.id] != nil else { return }  // uninstalled while running
+  private func finish(
+    _ entry: ModelEntry, result: Result<URL, any Error>, activate: Bool, generation: Int
+  ) {
+    guard generations[entry.id] == generation else { return }  // superseded: a stale result
     tasks[entry.id] = nil
     switch result {
     case .success(let url):
