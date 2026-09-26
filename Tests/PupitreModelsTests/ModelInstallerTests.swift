@@ -145,6 +145,13 @@ struct ModelInstallerTests {
     #expect(!exists(locations.staging(for: "fake")))
   }
 
+  /// Models are re-downloadable, so they stay out of the user's backups.
+  @Test func theModelsFolderIsExcludedFromBackup() async throws {
+    _ = try await installer(.serving()).install(Fixture.entry()) { _ in }
+    let values = try locations.root.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    #expect(values.isExcludedFromBackup == true)
+  }
+
   @Test func aNewRevisionReplacesTheOldOne() async throws {
     let old = locations.compiled(for: "fake", revision: String(repeating: "b", count: 40))
     try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)

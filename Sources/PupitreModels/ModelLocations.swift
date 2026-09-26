@@ -17,6 +17,17 @@ public struct ModelLocations: Sendable {
         path: "Pupitre/Models", directoryHint: .isDirectory))
   }
 
+  /// Creates the root if needed and keeps it out of backups: every model in it can be
+  /// downloaded again, so it has no business in Time Machine or iCloud. The exclusion is
+  /// best-effort; failing to set it is no reason to refuse a download.
+  func createRoot() throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    var url = root
+    try? url.setResourceValues(values)
+  }
+
   public func folder(for id: String) -> URL {
     root.appending(path: id, directoryHint: .isDirectory)
   }

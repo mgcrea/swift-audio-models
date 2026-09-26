@@ -64,6 +64,7 @@ public struct ModelInstaller: Sendable {
     try? files.removeItem(at: staging)
     do {
       try Self.mappingDiskFull {
+        try locations.createRoot()
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
       }
       let total = entry.totalBytes
