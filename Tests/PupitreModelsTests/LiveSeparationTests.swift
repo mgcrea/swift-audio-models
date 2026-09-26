@@ -27,12 +27,23 @@ struct LiveSeparationTests {
     if FileManager.default.fileExists(atPath: compiled.path()) { return (compiled, entry) }
     let updates = Updates()
     let url = try await ModelInstaller(locations: Self.cache).install(entry) { updates.append($0) }
-    // The installer alone emits one initial update plus one per completed file
-    // (`source.files.count + 1`); anything past that is URLSession's own progress, not only
-    // the per-file jumps the installer adds. On a very fast connection URLSession can coalesce
-    // a 421 MB, 3-file download into just a handful of `didWriteData` calls, so this only
-    // requires at least one of them, not a fixed multiple of the file count.
-    #expect(updates.all.count > source.files.count + 1)
+    // The installer's own bookkeeping only ever reports `received` at a file boundary: 0
+    // before the first file, or a running sum of whole files once one finishes. Any
+    // `.downloading` update whose `received` is not one of those sums can only have come from
+    // `URLSessionFetcher` reporting a partial file mid-download — proof that intermediate
+    // progress actually reaches the caller, not just the installer's per-file jumps. (Only
+    // checked when the install actually ran: once cached, this whole function returns early.)
+    var boundary: Int64 = 0
+    var boundaries: Set<Int64> = [0]
+    for file in source.files {
+      boundary += file.bytes
+      boundaries.insert(boundary)
+    }
+    let sawIntermediateProgress = updates.all.contains { update in
+      if case .downloading(let received, _) = update { return !boundaries.contains(received) }
+      return false
+    }
+    #expect(sawIntermediateProgress, "no update fell strictly inside a file: \(updates.all)")
     return (url, entry)
   }
 
@@ -75,6 +86,29 @@ struct LiveSeparationTests {
     }
   }
 
+  /// Fix round 1: `URLSessionFetcher` must report progress as bytes arrive, not only once the
+  /// whole file has landed. Downloads the real (smaller, ~42 MB) `model.mlmodel` file
+  /// directly, bypassing the installer, so this runs every time rather than only on a cold
+  /// cache — `installedDemucs()` short-circuits once the package is already installed, and
+  /// this needs a real, in-progress network download to say anything.
+  @Test func reportsIntermediateDownloadProgress() async throws {
+    let entry = try #require(ModelRegistry.entry(id: "demucs-4s-fp32"))
+    let source = try #require(entry.huggingFace)
+    let file = try #require(source.files.first { $0.path.hasSuffix("model.mlmodel") })
+    let progress = ByteProgress()
+    let downloaded = try await URLSessionFetcher().fetch(source.url(for: file)) {
+      progress.append($0)
+    }
+    defer { try? FileManager.default.removeItem(at: downloaded) }
+    let intermediate = Set(progress.all.filter { $0 > 0 && $0 < file.bytes })
+    #expect(
+      intermediate.count >= 5,
+      "distinct intermediate values: \(intermediate.count) of \(progress.all.count) updates")
+    let size = try #require(
+      FileManager.default.attributesOfItem(atPath: downloaded.path())[.size] as? Int64)
+    #expect(size == file.bytes)
+  }
+
   /// Review Focus 4: a short silent input.
   @Test func twoSecondsOfSilenceGiveSilentStemsOfTheSameLength() async throws {
     let (compiled, entry) = try await installedDemucs()
@@ -87,4 +121,13 @@ struct LiveSeparationTests {
       #expect((stem.left + stem.right).allSatisfy { $0.isFinite && abs($0) < 1e-3 })
     }
   }
+}
+
+/// Collects raw byte counts from `FileFetcher.fetch`'s progress callback, thread-safe:
+/// `didWriteData` arrives on `URLSession`'s own delegate queue, not the awaiting task.
+private final class ByteProgress: @unchecked Sendable {
+  private let lock = NSLock()
+  private var values: [Int64] = []
+  func append(_ value: Int64) { lock.withLock { values.append(value) } }
+  var all: [Int64] { lock.withLock { values } }
 }

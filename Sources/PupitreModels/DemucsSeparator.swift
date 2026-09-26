@@ -1,3 +1,4 @@
+import Accelerate
 import CoreML
 import Foundation
 
@@ -17,16 +18,25 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
     configuration.computeUnits = .cpuAndGPU
     model = try await MLModel.load(contentsOf: compiledModel, configuration: configuration)
     let description = model.modelDescription
+    // Shape 1×2×segment in, 1×stems×2×segment out: channel counts and the output's sample
+    // length are load-bearing, not cosmetic — `accumulate` reads the output through raw
+    // pointers at `stem * strides[1] + channel * strides[2] + i * strides[3]`, and a
+    // shorter-than-segment output would read past its end for the tail of every chunk.
     guard let input = description.inputDescriptionsByName["audio"]?.multiArrayConstraint,
-      input.shape.count == 3,
+      input.shape.count == 3, input.shape[1].intValue == 2,
       let output = description.outputDescriptionsByName["sources"]?.multiArrayConstraint,
-      output.shape.count == 4
+      output.shape.count == 4, output.shape[2].intValue == 2
     else { throw SeparationError.unexpectedModel("no audio input or sources output") }
     guard output.shape[1].intValue == entry.outputs.count else {
       throw SeparationError.unexpectedModel(
         "\(output.shape[1]) stems, the registry lists \(entry.outputs.count)")
     }
-    segment = input.shape[2].intValue
+    let segmentLength = input.shape[2].intValue
+    guard output.shape[3].intValue >= segmentLength else {
+      throw SeparationError.unexpectedModel(
+        "sources length \(output.shape[3]) is shorter than the \(segmentLength)-sample segment")
+    }
+    segment = segmentLength
     names = entry.outputs
   }
 
@@ -42,8 +52,10 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
     let (mean, std) = DemucsChunking.normalisation(left: audio.left, right: audio.right)
     let offsets = DemucsChunking.offsets(total: total, segment: segment)
     let weights = DemucsChunking.weights(segment: segment)
-    // [stem][channel 0 samples | channel 1 samples], filled chunk by chunk.
-    var out = [[Float]](repeating: [Float](repeating: 0, count: total * 2), count: stemCount)
+    // One array per stem per channel, filled chunk by chunk, de-normalised in place below and
+    // moved into the result — never duplicated into a second, equally large structure.
+    var left = [[Float]](repeating: [Float](repeating: 0, count: total), count: stemCount)
+    var right = [[Float]](repeating: [Float](repeating: 0, count: total), count: stemCount)
     var weightSum = [Float](repeating: 0, count: total)
     let input = try MLMultiArray(shape: [1, 2, NSNumber(value: segment)], dataType: .float32)
 
@@ -65,24 +77,53 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
       }
       let strides = sources.strides.map(\.intValue)
       for stem in 0..<stemCount {
-        for channel in 0..<2 {
-          try out[stem].withUnsafeMutableBufferPointer { destination in
-            try Self.accumulate(
-              sources, strides: strides, stem: stem, channel: channel, count: count,
-              weights: weights, into: destination, at: channel * total + offset)
-          }
+        try left[stem].withUnsafeMutableBufferPointer { destination in
+          try Self.accumulate(
+            sources, strides: strides, stem: stem, channel: 0, count: count,
+            weights: weights, into: destination, at: offset)
+        }
+        try right[stem].withUnsafeMutableBufferPointer { destination in
+          try Self.accumulate(
+            sources, strides: strides, stem: stem, channel: 1, count: count,
+            weights: weights, into: destination, at: offset)
         }
       }
       for i in 0..<count { weightSum[offset + i] += weights[i] }
       progress(index + 1, offsets.count)
     }
 
-    let stems = out.map { interleaved -> StereoAudio in
-      let left = (0..<total).map { interleaved[$0] / weightSum[$0] * std + mean }
-      let right = (0..<total).map { interleaved[total + $0] / weightSum[$0] * std + mean }
-      return StereoAudio(left: left, right: right)
+    // De-normalise in place (divide by the summed weights, then undo the global mix
+    // normalisation) and move each channel straight into its `StereoAudio`: `left[stem]` and
+    // `right[stem]` are read once each and never written again, so this is a reference move
+    // under copy-on-write, not a second full-size copy of the song.
+    var stems: [StereoAudio] = []
+    stems.reserveCapacity(stemCount)
+    for stem in 0..<stemCount {
+      Self.denormalise(&left[stem], weightSum: weightSum, mean: mean, std: std)
+      Self.denormalise(&right[stem], weightSum: weightSum, mean: mean, std: std)
+      stems.append(StereoAudio(left: left[stem], right: right[stem]))
     }
     return Stems(names: names, audio: stems)
+  }
+
+  /// `channel = channel / weightSum * std + mean`, entirely in place through raw pointers:
+  /// `vDSP_vdiv` and `vDSP_vsmsa` both read a position before they write it, so the same
+  /// buffer standing in as both source and destination is safe, and no second array of the
+  /// song's length is ever allocated.
+  private static func denormalise(
+    _ channel: inout [Float], weightSum: [Float], mean: Float, std: Float
+  ) {
+    channel.withUnsafeMutableBufferPointer { buffer in
+      weightSum.withUnsafeBufferPointer { sum in
+        vDSP_vdiv(
+          sum.baseAddress!, 1, buffer.baseAddress!, 1, buffer.baseAddress!, 1,
+          vDSP_Length(buffer.count))
+      }
+      var scale = std
+      var shift = mean
+      vDSP_vsmsa(
+        buffer.baseAddress!, 1, &scale, &shift, buffer.baseAddress!, 1, vDSP_Length(buffer.count))
+    }
   }
 
   /// Reads the output by its element type: the FP32 package returns Float32, the FP16 one
