@@ -1,0 +1,159 @@
+import Foundation
+import Testing
+
+@testable import PupitreModels
+
+@Suite("Model store")
+@MainActor
+struct ModelStoreTests {
+  let temp = TempDir()
+  let defaults = UserDefaults(suiteName: "PupitreModelsTests-\(UUID().uuidString)")!
+  let a = Fixture.entry(id: "a")
+  let b = Fixture.entry(id: "b")
+  let planned = ModelEntry(
+    id: "later", step: .separate, displayName: "later", summary: "", source: .planned,
+    license: .mit)
+
+  var locations: ModelLocations { ModelLocations(root: temp.url) }
+
+  private func store(
+    fetcher: FakeFetcher = .serving(), compiler: FakeCompiler = FakeCompiler(),
+    defaultIDs: [PipelineStep: String] = [.separate: "a"]
+  ) -> ModelStore {
+    ModelStore(
+      installer: ModelInstaller(locations: locations, fetcher: fetcher, compiler: compiler),
+      registry: [a, b, planned], defaultIDs: defaultIDs, defaults: defaults)
+  }
+
+  private func fakeInstalled(_ entry: ModelEntry, revision: String? = nil) throws -> URL {
+    let rev = revision ?? entry.huggingFace!.revision
+    let url = locations.compiled(for: entry.id, revision: rev)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+  }
+
+  @Test func launchReadsWhatIsOnDisk() throws {
+    let ready = try fakeInstalled(a)
+    let old = try fakeInstalled(b, revision: String(repeating: "c", count: 40))
+    let s = store()
+    #expect(s.state(of: a) == .ready(ready))
+    #expect(s.state(of: b) == .outdated(old))
+    #expect(s.state(of: planned) == nil)
+  }
+
+  /// Review Focus 3: the app quit mid-download.
+  @Test func launchSweepsAnAbandonedDownload() throws {
+    let staging = locations.staging(for: "a")
+    try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    let s = store()
+    #expect(s.state(of: a) == .notInstalled)
+    #expect(!FileManager.default.fileExists(atPath: staging.path()))
+  }
+
+  @Test func installEndsReadyAndActivatesTheFirstModelOfItsStep() async {
+    let s = store(defaultIDs: [:])
+    #expect(s.activeID(for: .separate) == nil)
+    await s.install(b).value
+    guard case .ready = s.state(of: b) else {
+      Issue.record("expected ready, got \(String(describing: s.state(of: b)))")
+      return
+    }
+    #expect(s.activeID(for: .separate) == "b")
+    #expect(defaults.string(forKey: ModelStore.activeKey(.separate)) == "b")
+  }
+
+  @Test func aSecondInstallDoesNotTakeOverTheActiveChoice() async throws {
+    _ = try fakeInstalled(a)
+    let s = store()
+    s.setActive("a", for: .separate)
+    await s.install(b).value
+    #expect(s.activeID(for: .separate) == "a")
+  }
+
+  @Test func installingTwiceRunsOneDownload() async {
+    let fetcher = FakeFetcher.serving()
+    let s = store(fetcher: fetcher)
+    let first = s.install(a)
+    let second = s.install(a)
+    await first.value
+    await second.value
+    #expect(fetcher.requested.count == 3)
+  }
+
+  @Test func aFailureShowsItsMessage() async {
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("Manifest.json", .error(CocoaError(.fileWriteOutOfSpace)))
+    let s = store(fetcher: fetcher)
+    await s.install(a).value
+    #expect(s.state(of: a) == .failed(ModelInstallError.diskFull.localizedDescription))
+  }
+
+  @Test func cancellingReturnsToNotInstalled() async throws {
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("weight.bin", .hang)
+    let s = store(fetcher: fetcher)
+    let task = s.install(a)
+    try await Task.sleep(for: .milliseconds(50))
+    s.cancel(a)
+    await task.value
+    #expect(s.state(of: a) == .notInstalled)
+  }
+
+  @Test func activeFallsBackToTheDefaultThenTheFirstInstalledThenNothing() throws {
+    _ = try fakeInstalled(a)
+    _ = try fakeInstalled(b)
+    defaults.set("b", forKey: ModelStore.activeKey(.separate))
+    let s = store()
+    #expect(s.activeID(for: .separate) == "b")
+    s.uninstall(b)
+    #expect(s.activeID(for: .separate) == "a")  // the default
+    s.uninstall(a)
+    #expect(s.activeID(for: .separate) == nil)
+    #expect(s.compiledURL(for: .separate) == nil)
+  }
+
+  @Test func withoutADefaultTheFirstInstalledIsActive() throws {
+    _ = try fakeInstalled(b)
+    #expect(store(defaultIDs: [:]).activeID(for: .separate) == "b")
+  }
+
+  @Test func onlyAUsableModelCanBeMadeActive() throws {
+    let s = store()
+    s.setActive("b", for: .separate)
+    #expect(s.activeID(for: .separate) == nil)
+    s.setActive("later", for: .separate)
+    #expect(s.activeID(for: .separate) == nil)
+  }
+
+  @Test func uninstallDeletesTheFolder() throws {
+    _ = try fakeInstalled(a)
+    let s = store()
+    s.uninstall(a)
+    #expect(s.state(of: a) == .notInstalled)
+    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "a").path()))
+  }
+
+  @Test func anOutdatedModelIsStillUsable() throws {
+    let old = try fakeInstalled(a, revision: String(repeating: "d", count: 40))
+    let s = store()
+    #expect(s.activeID(for: .separate) == "a")
+    #expect(s.compiledURL(for: .separate) == old)
+  }
+
+  @Test func aBundledModelIsReadyWhenItsResourceExists() throws {
+    let bundleDir = temp.url.appending(path: "Bundle", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(
+      at: bundleDir.appending(path: "Tiny.mlmodelc"), withIntermediateDirectories: true)
+    let bundled = ModelEntry(
+      id: "tiny", step: .notes, displayName: "tiny", summary: "",
+      source: .bundled(resource: "Tiny"), license: .mit)
+    let s = ModelStore(
+      installer: ModelInstaller(locations: locations), registry: [bundled], defaultIDs: [:],
+      defaults: defaults, bundle: try #require(Bundle(url: bundleDir)))
+    guard case .ready = s.state(of: bundled) else {
+      Issue.record("expected ready")
+      return
+    }
+    #expect(s.activeID(for: .notes) == "tiny")
+  }
+}

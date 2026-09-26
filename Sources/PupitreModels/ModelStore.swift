@@ -1,0 +1,198 @@
+import Foundation
+import Observation
+
+/// What is installed, what is downloading, and which model each step uses. One shared instance
+/// for the app, because the Models pane and the song tools must agree on what is on disk.
+@Observable
+@MainActor
+public final class ModelStore {
+  public enum InstallState: Equatable, Sendable {
+    case notInstalled
+    case downloading(received: Int64, total: Int64)
+    case compiling
+    case ready(URL)
+    /// Installed and usable, but the registry now pins a newer revision.
+    case outdated(URL)
+    case failed(String)
+  }
+
+  public static let shared = ModelStore(
+    installer: ModelInstaller(locations: .applicationSupport))
+
+  public private(set) var states: [String: InstallState] = [:]
+  /// The user's choice per step, mirrored from defaults so SwiftUI observes it.
+  private var chosen: [PipelineStep: String] = [:]
+  @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private let installer: ModelInstaller
+  @ObservationIgnored private let registry: [ModelEntry]
+  @ObservationIgnored private let defaultIDs: [PipelineStep: String]
+  @ObservationIgnored private let defaults: UserDefaults
+  @ObservationIgnored private let bundle: Bundle
+
+  public init(
+    installer: ModelInstaller, registry: [ModelEntry] = ModelRegistry.all,
+    defaultIDs: [PipelineStep: String] = ModelRegistry.defaultIDs,
+    defaults: UserDefaults = .standard, bundle: Bundle = .main
+  ) {
+    self.installer = installer
+    self.registry = registry
+    self.defaultIDs = defaultIDs
+    self.defaults = defaults
+    self.bundle = bundle
+    for step in PipelineStep.allCases {
+      chosen[step] = defaults.string(forKey: Self.activeKey(step))
+    }
+    for entry in registry where entry.huggingFace != nil {
+      try? FileManager.default.removeItem(at: installer.locations.staging(for: entry.id))
+      states[entry.id] = diskState(of: entry)
+    }
+  }
+
+  public static func activeKey(_ step: PipelineStep) -> String {
+    "pupitre.model.\(step.rawValue)"
+  }
+
+  public var locations: ModelLocations { installer.locations }
+
+  // MARK: - State
+
+  /// Nil for a planned entry: there is nothing to install.
+  public func state(of entry: ModelEntry) -> InstallState? {
+    switch entry.source {
+    case .planned:
+      return nil
+    case .bundled(let resource):
+      return bundle.url(forResource: resource, withExtension: "mlmodelc").map { .ready($0) }
+        ?? .failed("\(entry.displayName) is missing from the app.")
+    case .huggingFace:
+      return states[entry.id] ?? .notInstalled
+    }
+  }
+
+  public func isUsable(_ entry: ModelEntry) -> Bool {
+    switch state(of: entry) {
+    case .ready?, .outdated?: true
+    default: false
+    }
+  }
+
+  private func url(of entry: ModelEntry) -> URL? {
+    switch state(of: entry) {
+    case .ready(let url)?, .outdated(let url)?: url
+    default: nil
+    }
+  }
+
+  private func diskState(of entry: ModelEntry) -> InstallState {
+    guard let source = entry.huggingFace else { return .notInstalled }
+    let current = locations.compiled(for: entry.id, revision: source.revision)
+    if FileManager.default.fileExists(atPath: current.path()) { return .ready(current) }
+    let folder = locations.folder(for: entry.id)
+    let children =
+      (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))
+      ?? []
+    // Rebuilt from `folder` (not the enumerated URL) so it matches byte-for-byte what
+    // `locations.compiled(for:revision:)` would produce: `contentsOfDirectory` can hand back a
+    // URL with `/var` resolved to `/private/var`, which otherwise compares unequal.
+    if let older = children.first(where: { $0.pathExtension == "mlmodelc" }) {
+      return .outdated(folder.appending(path: older.lastPathComponent, directoryHint: .isDirectory))
+    }
+    return .notInstalled
+  }
+
+  // MARK: - Installing
+
+  /// Starts (or returns the running) download of `entry`. The returned task finishes when the
+  /// model is ready, failed or cancelled; it never throws.
+  @discardableResult
+  public func install(_ entry: ModelEntry) -> Task<Void, Never> {
+    if let running = tasks[entry.id] { return running }
+    guard entry.huggingFace != nil else { return Task {} }
+    if case .ready? = state(of: entry) { return Task {} }
+    let id = entry.id
+    let step = entry.step
+    let installer = self.installer
+    let hadActive = activeID(for: step) != nil
+    states[id] = .downloading(received: 0, total: entry.totalBytes)
+    let task = Task { [weak self] in
+      let result: Result<URL, any Error>
+      do {
+        let url = try await installer.install(entry) { [weak self] update in
+          Task { @MainActor in self?.apply(update, to: id) }
+        }
+        result = .success(url)
+      } catch {
+        result = .failure(error)
+      }
+      self?.finish(entry, result: result, activate: !hadActive)
+    }
+    tasks[id] = task
+    return task
+  }
+
+  public func cancel(_ entry: ModelEntry) {
+    tasks[entry.id]?.cancel()
+  }
+
+  public func uninstall(_ entry: ModelEntry) {
+    guard entry.huggingFace != nil else { return }
+    tasks[entry.id]?.cancel()
+    tasks[entry.id] = nil
+    try? FileManager.default.removeItem(at: locations.folder(for: entry.id))
+    states[entry.id] = .notInstalled
+  }
+
+  private func apply(_ update: InstallProgress, to id: String) {
+    guard tasks[id] != nil else { return }  // finished or removed: a late update is stale
+    switch update {
+    case .downloading(let received, let total):
+      states[id] = .downloading(received: received, total: total)
+    case .compiling:
+      states[id] = .compiling
+    }
+  }
+
+  private func finish(_ entry: ModelEntry, result: Result<URL, any Error>, activate: Bool) {
+    guard tasks[entry.id] != nil else { return }  // uninstalled while running
+    tasks[entry.id] = nil
+    switch result {
+    case .success(let url):
+      states[entry.id] = .ready(url)
+      if activate { setActive(entry.id, for: entry.step) }
+    case .failure(let error) where error is CancellationError:
+      states[entry.id] = diskState(of: entry)
+    case .failure(let error):
+      states[entry.id] = .failed(error.localizedDescription)
+    }
+  }
+
+  // MARK: - The active model per step
+
+  /// The stored choice if it is usable; else the step's default if usable; else the first
+  /// usable entry; else nil.
+  public func activeID(for step: PipelineStep) -> String? {
+    let usable = registry.filter { $0.step == step && isUsable($0) }.map(\.id)
+    if let choice = chosen[step], usable.contains(choice) { return choice }
+    if let fallback = defaultIDs[step], usable.contains(fallback) { return fallback }
+    return usable.first
+  }
+
+  public func setActive(_ id: String, for step: PipelineStep) {
+    guard let entry = registry.first(where: { $0.id == id && $0.step == step }),
+      isUsable(entry)
+    else { return }
+    chosen[step] = id
+    defaults.set(id, forKey: Self.activeKey(step))
+  }
+
+  /// The compiled model the step should load, or nil when the step has no usable model.
+  public func compiledURL(for step: PipelineStep) -> URL? {
+    guard let id = activeID(for: step), let entry = registry.first(where: { $0.id == id })
+    else { return nil }
+    return url(of: entry)
+  }
+
+  public func entry(id: String) -> ModelEntry? {
+    registry.first { $0.id == id }
+  }
+}
