@@ -1,0 +1,98 @@
+import Foundation
+
+/// One file of a downloadable model, as the registry pins it.
+public struct ModelFile: Hashable, Sendable {
+  /// Inside the repository at the pinned revision, e.g. `Foo.mlpackage/Manifest.json`.
+  public let path: String
+  public let bytes: Int64
+  /// 64 lowercase hex characters.
+  public let sha256: String
+
+  public init(path: String, bytes: Int64, sha256: String) {
+    self.path = path
+    self.bytes = bytes
+    self.sha256 = sha256
+  }
+}
+
+public struct License: Hashable, Sendable {
+  public let name: String
+  public let url: URL
+
+  public init(name: String, url: URL) {
+    self.name = name
+    self.url = url
+  }
+
+  public static let mit = License(
+    name: "MIT", url: URL(string: "https://opensource.org/license/mit")!)
+  public static let apache2 = License(
+    name: "Apache 2.0", url: URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!)
+}
+
+/// A Core ML package on Hugging Face, pinned to a commit. A package is a folder, so it is
+/// downloaded file by file and rebuilt under `packagePath`.
+public struct HuggingFaceSource: Hashable, Sendable {
+  public let repo: String
+  /// A full 40-hex commit, never a branch: a branch can move under a shipped app.
+  public let revision: String
+  /// The `.mlpackage` folder inside the repository; every file path starts with it.
+  public let packagePath: String
+  public let files: [ModelFile]
+
+  public init(repo: String, revision: String, packagePath: String, files: [ModelFile]) {
+    self.repo = repo
+    self.revision = revision
+    self.packagePath = packagePath
+    self.files = files
+  }
+
+  public func url(for file: ModelFile) -> URL {
+    URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(file.path)")!
+  }
+}
+
+public struct ModelEntry: Identifiable, Hashable, Sendable {
+  public enum Source: Hashable, Sendable {
+    /// Ships inside the app as `<resource>.mlmodelc`: nothing to download.
+    case bundled(resource: String)
+    case huggingFace(HuggingFaceSource)
+    /// Listed so the roadmap is visible; nothing to install yet.
+    case planned
+  }
+
+  /// Stable: it names the folder on disk and the defaults keys.
+  public let id: String
+  public let step: PipelineStep
+  public let displayName: String
+  public let summary: String
+  public let source: Source
+  public let license: License
+  /// Text a licence obliges the app to show, for the About pane.
+  public let attribution: String?
+  /// What the model produces, in output order: stem names for a separator.
+  public let outputs: [String]
+
+  public init(
+    id: String, step: PipelineStep, displayName: String, summary: String, source: Source,
+    license: License, attribution: String? = nil, outputs: [String] = []
+  ) {
+    self.id = id
+    self.step = step
+    self.displayName = displayName
+    self.summary = summary
+    self.source = source
+    self.license = license
+    self.attribution = attribution
+    self.outputs = outputs
+  }
+
+  public var huggingFace: HuggingFaceSource? {
+    if case .huggingFace(let source) = source { source } else { nil }
+  }
+
+  public var isPlanned: Bool { source == .planned }
+
+  /// What a download costs, for the size shown before it starts and the progress bar.
+  public var totalBytes: Int64 { huggingFace?.files.reduce(0) { $0 + $1.bytes } ?? 0 }
+}
