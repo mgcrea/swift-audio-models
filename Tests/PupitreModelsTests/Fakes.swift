@@ -1,0 +1,118 @@
+import CryptoKit
+import Foundation
+
+@testable import PupitreModels
+
+/// A scratch folder per test, removed when the test's value goes away.
+///
+/// `@unchecked Sendable`: only ever holds an immutable `URL`, but conforming keeps the test
+/// struct's `self` a Sendable value so `cancellingLeavesNoStaging` can capture it into a `Task`
+/// and still read `locations` afterwards without the compiler flagging a data race.
+final class TempDir: @unchecked Sendable {
+  let url: URL
+  init() {
+    url = FileManager.default.temporaryDirectory
+      .appending(path: "PupitreModelsTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+  }
+  deinit { try? FileManager.default.removeItem(at: url) }
+}
+
+func sha256Hex(_ data: Data) -> String {
+  SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+/// A tiny three-file "package" and the entry that pins it.
+enum Fixture {
+  static let manifest = Data("{\"manifest\":1}".utf8)
+  static let model = Data(repeating: 7, count: 2048)
+  static let weights = Data((0..<4096).map { UInt8($0 % 251) })
+
+  static func entry(
+    id: String = "fake", step: PipelineStep = .separate,
+    revision: String = String(repeating: "a", count: 40)
+  ) -> ModelEntry {
+    let pkg = "Fake.mlpackage"
+    func file(_ path: String, _ data: Data) -> ModelFile {
+      ModelFile(path: "\(pkg)/\(path)", bytes: Int64(data.count), sha256: sha256Hex(data))
+    }
+    return ModelEntry(
+      id: id, step: step, displayName: id, summary: "",
+      source: .huggingFace(
+        HuggingFaceSource(
+          repo: "test/\(id)", revision: revision, packagePath: pkg,
+          files: [
+            file("Manifest.json", manifest), file("Data/model.mlmodel", model),
+            file("Data/weights/weight.bin", weights),
+          ])),
+      license: .mit)
+  }
+}
+
+/// Serves bytes by URL path suffix. Behaviour per suffix: normal data, an error, or hanging
+/// until cancelled.
+final class FakeFetcher: FileFetcher, @unchecked Sendable {
+  enum Response {
+    case data(Data)
+    case error(any Error)
+    case hang
+  }
+  private let lock = NSLock()
+  private var responses: [String: Response]
+  private(set) var requested: [URL] = []
+
+  init(_ responses: [String: Response]) { self.responses = responses }
+
+  /// The three fixture files, served correctly.
+  static func serving(weights: Data = Fixture.weights) -> FakeFetcher {
+    FakeFetcher([
+      "Manifest.json": .data(Fixture.manifest), "model.mlmodel": .data(Fixture.model),
+      "weight.bin": .data(weights),
+    ])
+  }
+
+  func set(_ suffix: String, _ response: Response) {
+    lock.withLock { responses[suffix] = response }
+  }
+
+  func fetch(_ url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws -> URL {
+    let response = lock.withLock {
+      requested.append(url)
+      return responses.first { url.path().hasSuffix($0.key) }?.value
+    }
+    switch response {
+    case .data(let data)?:
+      progress(Int64(data.count / 2))
+      let out = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+      try data.write(to: out)
+      progress(Int64(data.count))
+      return out
+    case .error(let error)?:
+      throw error
+    case .hang?:
+      while true {
+        try Task.checkCancellation()
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    case nil:
+      throw HTTPStatusError(status: 404)
+    }
+  }
+}
+
+/// Stands in for `MLModel.compileModel`: records the package it was given and returns a
+/// folder named like a compiled model.
+final class FakeCompiler: ModelCompiler, @unchecked Sendable {
+  var failure: (any Error)?
+  private(set) var compiledPackages: [URL] = []
+
+  func compile(_ package: URL) async throws -> URL {
+    if let failure { throw failure }
+    compiledPackages.append(package)
+    let out = FileManager.default.temporaryDirectory
+      .appending(path: "\(UUID().uuidString).mlmodelc", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    try Data("compiled".utf8).write(to: out.appending(path: "marker"))
+    return out
+  }
+}

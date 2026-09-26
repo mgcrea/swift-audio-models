@@ -1,0 +1,45 @@
+import Foundation
+
+/// Where models live on disk. One folder per model id; inside it a `staging` folder while a
+/// download runs and `<revision>.mlmodelc` once it is ready, so a newer pinned revision never
+/// mixes with the files of an older one.
+public struct ModelLocations: Sendable {
+  public let root: URL
+
+  public init(root: URL) {
+    self.root = root
+  }
+
+  /// `~/Library/Application Support/Pupitre/Models` (inside the sandbox container).
+  public static var applicationSupport: ModelLocations {
+    ModelLocations(
+      root: URL.applicationSupportDirectory.appending(
+        path: "Pupitre/Models", directoryHint: .isDirectory))
+  }
+
+  public func folder(for id: String) -> URL {
+    root.appending(path: id, directoryHint: .isDirectory)
+  }
+
+  public func staging(for id: String) -> URL {
+    folder(for: id).appending(path: "staging", directoryHint: .isDirectory)
+  }
+
+  public func compiled(for id: String, revision: String) -> URL {
+    folder(for: id).appending(path: "\(revision).mlmodelc", directoryHint: .isDirectory)
+  }
+
+  /// Bytes on disk under the root, for the Models pane's footer.
+  public func diskUsage() -> Int64 {
+    guard
+      let walker = FileManager.default.enumerator(
+        at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+    else { return 0 }
+    var total: Int64 = 0
+    for case let url as URL in walker {
+      let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+      if values?.isRegularFile == true { total += Int64(values?.fileSize ?? 0) }
+    }
+    return total
+  }
+}

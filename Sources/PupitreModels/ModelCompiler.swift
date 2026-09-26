@@ -1,0 +1,17 @@
+import CoreML
+import Foundation
+
+/// Turns a downloaded `.mlpackage` into a loadable `.mlmodelc`. A protocol so the installer's
+/// tests do not need a real model.
+public protocol ModelCompiler: Sendable {
+  /// Returns the compiled model in a temporary location the caller then moves.
+  func compile(_ package: URL) async throws -> URL
+}
+
+public struct CoreMLCompiler: ModelCompiler {
+  public init() {}
+
+  public func compile(_ package: URL) async throws -> URL {
+    try await MLModel.compileModel(at: package)
+  }
+}
