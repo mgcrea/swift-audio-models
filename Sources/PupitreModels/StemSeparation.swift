@@ -5,8 +5,8 @@ import Foundation
 public struct StereoAudio: Equatable, Sendable {
   public static let sampleRate = 44_100.0
 
-  public var left: [Float]
-  public var right: [Float]
+  public let left: [Float]
+  public let right: [Float]
 
   public init(left: [Float], right: [Float]) {
     precondition(left.count == right.count, "channels must be the same length")
