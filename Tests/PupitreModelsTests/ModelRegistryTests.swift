@@ -31,10 +31,22 @@ struct ModelRegistryTests {
     }
   }
 
-  @Test func defaultsBelongToTheirStepAndAreInstallable() {
+  /// `url(for:)` force-unwraps `URL(string:)`: every pinned path must make a valid URL.
+  @Test func everyFileHasADownloadURL() {
+    for entry in ModelRegistry.all {
+      guard let source = entry.huggingFace else { continue }
+      for file in source.files {
+        let url = source.url(for: file)
+        #expect(url.host() == "huggingface.co", "\(entry.id): \(file.path)")
+        #expect(url.path().hasSuffix(file.path), "\(entry.id): \(file.path)")
+      }
+    }
+  }
+
+  @Test func defaultsBelongToTheirStepAndAreInstallable() throws {
     for step in PipelineStep.allCases {
       guard let id = ModelRegistry.defaultID(for: step) else { continue }
-      let entry = try! #require(ModelRegistry.entry(id: id))
+      let entry = try #require(ModelRegistry.entry(id: id))
       #expect(entry.step == step)
       #expect(!entry.isPlanned)
     }
