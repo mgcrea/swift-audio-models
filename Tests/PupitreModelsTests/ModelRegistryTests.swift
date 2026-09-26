@@ -70,6 +70,22 @@ struct ModelRegistryTests {
         + "8b4d48132d579d5aa53fb0569de605c64318a2af/HTDemucs_CoreML.mlpackage/Manifest.json")
   }
 
+  /// Our own conversion, so the piano gets its own stem; checked against PyTorch on a real
+  /// song before it was pinned (docs/models/htdemucs-6s-fp32/README.md).
+  @Test func demucsSixStemIsTheSeparationDefault() throws {
+    #expect(ModelRegistry.defaultID(for: .separate) == "demucs-6s-fp32")
+    let entry = try #require(ModelRegistry.entry(id: "demucs-6s-fp32"))
+    #expect(entry.totalBytes == 355_488_222)
+    #expect(entry.outputs == ["vocals", "drums", "bass", "other", "guitar", "piano"])
+    let source = try #require(entry.huggingFace)
+    #expect(source.repo == "mgcrea/pupitre-models")
+    #expect(
+      source.url(for: source.files[0]).absoluteString
+        == "https://huggingface.co/mgcrea/pupitre-models/resolve/"
+        + "2e4838907a7a9eb0f06024568a1bcd7b11eebcff/htdemucs-6s-fp32/"
+        + "HTDemucs6s_CoreML.mlpackage/Manifest.json")
+  }
+
   @Test func everyStepIsListed() {
     for step in PipelineStep.allCases {
       #expect(!ModelRegistry.entries(for: step).isEmpty, "\(step) has no entries")

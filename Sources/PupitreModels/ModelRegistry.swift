@@ -7,9 +7,10 @@ public enum ModelRegistry {
     .demucs4Stem, .demucs6Stem, .beatThis, .basicPitch, .btc,
   ]
 
-  /// The model a step uses until the user picks another, when it is installed.
+  /// The model a step uses until the user picks another, when it is installed. Six stems for
+  /// separation, because the piano is the part a Pupitre player most often wants.
   public static let defaultIDs: [PipelineStep: String] = [
-    .separate: ModelEntry.demucs4Stem.id
+    .separate: ModelEntry.demucs6Stem.id
   ]
 
   public static func entries(for step: PipelineStep) -> [ModelEntry] {
@@ -60,12 +61,33 @@ extension ModelEntry {
     attribution: demucsAttribution,
     outputs: ["vocals", "drums", "bass", "other"])
 
+  /// Our own conversion with the same converter (docs/models/htdemucs-6s-fp32), published
+  /// 2026-09-26 and checked against PyTorch on a real song: every stem above 70 dB.
   static let demucs6Stem = ModelEntry(
     id: "demucs-6s-fp32",
     step: .separate,
     displayName: "Demucs, 6 stems",
     summary: "Also separates piano and guitar, so you can learn the piano part.",
-    source: .planned,
+    source: .huggingFace(
+      HuggingFaceSource(
+        repo: "mgcrea/pupitre-models",
+        revision: "2e4838907a7a9eb0f06024568a1bcd7b11eebcff",
+        packagePath: "htdemucs-6s-fp32/HTDemucs6s_CoreML.mlpackage",
+        files: [
+          ModelFile(
+            path: "htdemucs-6s-fp32/HTDemucs6s_CoreML.mlpackage/Manifest.json", bytes: 617,
+            sha256: "e97e7869a5d0c6d2decfb9cb02c3625568af09dd15623ca71c4c165532dd1e5f"),
+          ModelFile(
+            path:
+              "htdemucs-6s-fp32/HTDemucs6s_CoreML.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+            bytes: 49_950_773,
+            sha256: "684dc3c5b718941cf09bb7ad49418f584f6ecf3d09acb96a14711f960bfe6ca4"),
+          ModelFile(
+            path:
+              "htdemucs-6s-fp32/HTDemucs6s_CoreML.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+            bytes: 305_536_832,
+            sha256: "766643e413cbba517d3ab665bb1bf530fc2cdecc9019564ff660c3f6697c5d1e"),
+        ])),
     license: .mit,
     attribution: demucsAttribution,
     outputs: ["vocals", "drums", "bass", "other", "guitar", "piano"])
