@@ -104,10 +104,14 @@ final class FakeFetcher: FileFetcher, @unchecked Sendable {
 /// folder named like a compiled model.
 final class FakeCompiler: ModelCompiler, @unchecked Sendable {
   var failure: (any Error)?
+  /// Cancels the task it runs in, then compiles anyway: like `MLModel.compileModel`, which
+  /// finishes its work whether or not the caller has since been cancelled.
+  var cancelsItsTask = false
   private(set) var compiledPackages: [URL] = []
 
   func compile(_ package: URL) async throws -> URL {
     if let failure { throw failure }
+    if cancelsItsTask { withUnsafeCurrentTask { $0?.cancel() } }
     compiledPackages.append(package)
     let out = FileManager.default.temporaryDirectory
       .appending(path: "\(UUID().uuidString).mlmodelc", directoryHint: .isDirectory)

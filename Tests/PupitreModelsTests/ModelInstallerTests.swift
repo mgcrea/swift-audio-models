@@ -123,6 +123,28 @@ struct ModelInstallerTests {
     #expect(!exists(locations.staging(for: "fake")))
   }
 
+  /// Cancelling while the model is being prepared must not install it.
+  @Test func cancellingDuringCompileInstallsNothing() async {
+    let compiler = FakeCompiler()
+    compiler.cancelsItsTask = true
+    let entry = Fixture.entry()
+    await #expect(throws: CancellationError.self) {
+      try await installer(.serving(), compiler).install(entry) { _ in }
+    }
+    let revision = entry.huggingFace!.revision
+    #expect(!exists(locations.compiled(for: "fake", revision: revision)))
+    #expect(!exists(locations.staging(for: "fake")))
+  }
+
+  @Test func aCompilerCancellationIsACancellation() async {
+    let compiler = FakeCompiler()
+    compiler.failure = CancellationError()
+    await #expect(throws: CancellationError.self) {
+      try await installer(.serving(), compiler).install(Fixture.entry()) { _ in }
+    }
+    #expect(!exists(locations.staging(for: "fake")))
+  }
+
   @Test func aNewRevisionReplacesTheOldOne() async throws {
     let old = locations.compiled(for: "fake", revision: String(repeating: "b", count: 40))
     try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)

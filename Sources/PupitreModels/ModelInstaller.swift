@@ -90,8 +90,18 @@ public struct ModelInstaller: Sendable {
       let compiled: URL
       do {
         compiled = try await compiler.compile(staging.appending(path: source.packagePath))
+      } catch is CancellationError {
+        throw CancellationError()
       } catch {
         throw ModelInstallError.compileFailed(error.localizedDescription)
+      }
+      // The compiler may finish its work regardless of a cancel that came in meanwhile, and a
+      // cancel during Preparing must not install.
+      do {
+        try Task.checkCancellation()
+      } catch {
+        try? files.removeItem(at: compiled)
+        throw error
       }
       let target = locations.compiled(for: entry.id, revision: source.revision)
       try? files.removeItem(at: target)
