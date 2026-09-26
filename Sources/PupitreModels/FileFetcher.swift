@@ -46,18 +46,33 @@ public struct URLSessionFetcher: FileFetcher {
 
 /// Bridges one `URLSessionDownloadTask` to structured concurrency. A session (not a task)
 /// delegate, created fresh per fetch so each download's progress reaches only its own caller.
-private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+/// Internal rather than private so a test can deliver a completion before `attach`.
+final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   private let progress: @Sendable (Int64) -> Void
   private let lock = NSLock()
   private var continuation: CheckedContinuation<URL, any Error>?
+  /// A result that arrived before `attach`, held until the continuation shows up.
+  private var pending: Result<URL, any Error>?
+  private var finished = false
 
   init(progress: @escaping @Sendable (Int64) -> Void) {
     self.progress = progress
   }
 
-  /// Set before `task.resume()` is called, so no delegate callback can race it.
+  /// Called before `task.resume()`, but a cancelled task can still complete first: if the
+  /// fetch was cancelled on entry, `onCancel` runs `task.cancel()` before this, and the
+  /// session may report that on its own queue at once. A result already in hand is delivered
+  /// here instead of waiting for a callback that has come and gone.
   func attach(_ continuation: CheckedContinuation<URL, any Error>) {
-    lock.withLock { self.continuation = continuation }
+    let ready: Result<URL, any Error>? = lock.withLock {
+      if let pending {
+        self.pending = nil
+        return pending
+      }
+      self.continuation = continuation
+      return nil
+    }
+    if let ready { continuation.resume(with: ready) }
   }
 
   func urlSession(
@@ -91,20 +106,28 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
 
   /// Always called last, success or failure (including cancellation, as a `URLError` whose
   /// `.code == .cancelled` the installer already maps to `CancellationError`). On success
-  /// `didFinishDownloadingTo` already resolved the result, so `error` is nil and there is
-  /// nothing left to do.
+  /// `didFinishDownloadingTo` already resolved the result and `finish` ignores this one; the
+  /// fallback error only lands if a task somehow completed cleanly without a file, so the
+  /// fetch still ends.
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?
   ) {
-    if let error { finish(.failure(error)) }
+    finish(.failure(error ?? URLError(.zeroByteResource)))
   }
 
-  /// Resumes the continuation exactly once: the second call (if any) finds it already nilled
-  /// out and does nothing.
+  /// Delivers the first result exactly once: to the attached continuation, or into `pending`
+  /// for `attach` to pick up. Any later result (a completion after `didFinishDownloadingTo`
+  /// already resolved) is dropped.
   private func finish(_ result: Result<URL, any Error>) {
     let continuation: CheckedContinuation<URL, any Error>? = lock.withLock {
-      defer { self.continuation = nil }
-      return self.continuation
+      guard !finished else { return nil }
+      finished = true
+      guard let attached = self.continuation else {
+        pending = result
+        return nil
+      }
+      self.continuation = nil
+      return attached
     }
     continuation?.resume(with: result)
   }
