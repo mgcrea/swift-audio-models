@@ -161,6 +161,76 @@ struct ModelStoreTests {
     #expect(s.compiledURL(for: .separate) == old)
   }
 
+  /// Spec: "the old folder stays usable until the new one is ready".
+  @Test func anOutdatedModelStaysActiveWhileItUpdates() async throws {
+    let old = try fakeInstalled(a, revision: String(repeating: "d", count: 40))
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("weight.bin", .hang)
+    let s = store(fetcher: fetcher)
+    let task = s.install(a)
+    guard case .downloading? = s.state(of: a) else {
+      Issue.record("expected downloading, got \(String(describing: s.state(of: a)))")
+      return
+    }
+    #expect(s.isUsable(a))
+    #expect(s.activeID(for: .separate) == "a")
+    #expect(s.compiledURL(for: .separate) == old)
+    s.cancel(a)
+    await task.value
+    #expect(s.state(of: a) == .outdated(old))
+    #expect(s.compiledURL(for: .separate) == old)
+    #expect(s.lastError(of: a) == nil)
+  }
+
+  @Test func aFailedUpdateKeepsTheOldModelAndSaysWhy() async throws {
+    let old = try fakeInstalled(a, revision: String(repeating: "d", count: 40))
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("Manifest.json", .error(CocoaError(.fileWriteOutOfSpace)))
+    let s = store(fetcher: fetcher)
+    s.setActive("a", for: .separate)
+    await s.install(a).value
+    #expect(s.state(of: a) == .outdated(old))
+    #expect(s.lastError(of: a) == ModelInstallError.diskFull.localizedDescription)
+    #expect(s.activeID(for: .separate) == "a")
+    #expect(s.compiledURL(for: .separate) == old)
+
+    fetcher.set("Manifest.json", .data(Fixture.manifest))
+    let retry = s.install(a)
+    #expect(s.lastError(of: a) == nil)
+    await retry.value
+    #expect(
+      s.state(of: a) == .ready(locations.compiled(for: "a", revision: a.huggingFace!.revision)))
+  }
+
+  @Test func aModelWhoseUpdateFailedCanBeRemoved() async throws {
+    _ = try fakeInstalled(a, revision: String(repeating: "d", count: 40))
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("Manifest.json", .error(URLError(.networkConnectionLost)))
+    let s = store(fetcher: fetcher)
+    await s.install(a).value
+    s.uninstall(a)
+    #expect(s.state(of: a) == .notInstalled)
+    #expect(s.lastError(of: a) == nil)
+    #expect(!s.isUsable(a))
+    #expect(s.compiledURL(for: .separate) == nil)
+  }
+
+  @Test func retryingAfterAFailureEndsReady() async {
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("weight.bin", .error(URLError(.networkConnectionLost)))
+    let s = store(fetcher: fetcher)
+    await s.install(a).value
+    guard case .failed? = s.state(of: a) else {
+      Issue.record("expected failed, got \(String(describing: s.state(of: a)))")
+      return
+    }
+    fetcher.set("weight.bin", .data(Fixture.weights))
+    await s.install(a).value
+    #expect(
+      s.state(of: a) == .ready(locations.compiled(for: "a", revision: a.huggingFace!.revision)))
+    #expect(s.lastError(of: a) == nil)
+  }
+
   @Test func aBundledModelIsReadyWhenItsResourceExists() throws {
     let bundleDir = temp.url.appending(path: "Bundle", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(

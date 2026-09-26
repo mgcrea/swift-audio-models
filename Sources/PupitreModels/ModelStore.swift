@@ -20,6 +20,14 @@ public final class ModelStore {
     installer: ModelInstaller(locations: .applicationSupport))
 
   public private(set) var states: [String: InstallState] = [:]
+  /// The compiled model each downloaded entry can load right now. Kept apart from `states`,
+  /// which tracks what an install is doing: while an outdated model updates, or after its
+  /// update fails, the old folder is still on disk and still the one the step uses.
+  private var installed: [String: URL] = [:]
+  /// Why the last install of an entry failed, until the next one starts. For an installed
+  /// model whose update failed, this is the only place the reason lives: its state goes back
+  /// to `.outdated` so it stays usable and removable.
+  private var errors: [String: String] = [:]
   /// The user's choice per step, mirrored from defaults so SwiftUI observes it.
   private var chosen: [PipelineStep: String] = [:]
   @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
@@ -49,7 +57,12 @@ public final class ModelStore {
     }
     for entry in registry where entry.huggingFace != nil {
       try? FileManager.default.removeItem(at: installer.locations.staging(for: entry.id))
-      states[entry.id] = diskState(of: entry)
+      let state = diskState(of: entry)
+      states[entry.id] = state
+      switch state {
+      case .ready(let url), .outdated(let url): installed[entry.id] = url
+      default: break
+      }
     }
   }
 
@@ -74,18 +87,36 @@ public final class ModelStore {
     }
   }
 
+  /// Why the last install of `entry` failed, or nil once a new one starts or it is removed.
+  public func lastError(of entry: ModelEntry) -> String? {
+    errors[entry.id]
+  }
+
+  /// Whether the step can load `entry` now, independent of any update in progress.
   public func isUsable(_ entry: ModelEntry) -> Bool {
-    switch state(of: entry) {
-    case .ready?, .outdated?: true
-    default: false
-    }
+    url(of: entry) != nil
   }
 
   private func url(of entry: ModelEntry) -> URL? {
-    switch state(of: entry) {
-    case .ready(let url)?, .outdated(let url)?: url
-    default: nil
+    switch entry.source {
+    case .planned:
+      return nil
+    case .bundled:
+      if case .ready(let url)? = state(of: entry) { return url }
+      return nil
+    case .huggingFace:
+      return installed[entry.id]
     }
+  }
+
+  /// What an entry shows when nothing is running: ready, outdated or not installed, from
+  /// what is usable rather than from the disk.
+  private func restingState(of entry: ModelEntry) -> InstallState {
+    guard let url = installed[entry.id], let source = entry.huggingFace else {
+      return .notInstalled
+    }
+    return url == locations.compiled(for: entry.id, revision: source.revision)
+      ? .ready(url) : .outdated(url)
   }
 
   private func diskState(of entry: ModelEntry) -> InstallState {
@@ -120,6 +151,7 @@ public final class ModelStore {
     let hadActive = activeID(for: step) != nil
     let generation = (generations[id] ?? 0) + 1
     generations[id] = generation
+    errors[id] = nil
     states[id] = .downloading(received: 0, total: entry.totalBytes)
     let task = Task { [weak self] in
       let result: Result<URL, any Error>
@@ -150,6 +182,8 @@ public final class ModelStore {
     // instead of clobbering the reinstall.
     generations[entry.id, default: 0] += 1
     try? FileManager.default.removeItem(at: locations.folder(for: entry.id))
+    installed[entry.id] = nil
+    errors[entry.id] = nil
     states[entry.id] = .notInstalled
   }
 
@@ -170,12 +204,17 @@ public final class ModelStore {
     tasks[entry.id] = nil
     switch result {
     case .success(let url):
+      installed[entry.id] = url
       states[entry.id] = .ready(url)
       if activate { setActive(entry.id, for: entry.step) }
     case .failure(let error) where error is CancellationError:
-      states[entry.id] = diskState(of: entry)
+      states[entry.id] = restingState(of: entry)
     case .failure(let error):
-      states[entry.id] = .failed(error.localizedDescription)
+      let message = error.localizedDescription
+      errors[entry.id] = message
+      // A failed update leaves the old model in place: it stays usable and removable, and
+      // the message rides alongside instead of replacing it.
+      states[entry.id] = installed[entry.id] == nil ? .failed(message) : restingState(of: entry)
     }
   }
 
