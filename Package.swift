@@ -17,6 +17,8 @@ let package = Package(
   ],
   targets: [
     .target(name: "PupitreModels"),
-    .testTarget(name: "PupitreModelsTests", dependencies: ["PupitreModels"]),
+    .testTarget(
+      name: "PupitreModelsTests", dependencies: ["PupitreModels"],
+      resources: [.copy("Fixtures")]),
   ]
 )
