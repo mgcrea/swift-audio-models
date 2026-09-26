@@ -62,8 +62,10 @@ public struct ModelInstaller: Sendable {
     let files = FileManager.default
     let staging = locations.staging(for: entry.id)
     try? files.removeItem(at: staging)
-    try files.createDirectory(at: staging, withIntermediateDirectories: true)
     do {
+      try Self.mappingDiskFull {
+        try files.createDirectory(at: staging, withIntermediateDirectories: true)
+      }
       let total = entry.totalBytes
       var done: Int64 = 0
       progress(.downloading(received: 0, total: total))
@@ -136,10 +138,20 @@ public struct ModelInstaller: Sendable {
     do { try body() } catch  where isDiskFull(error) { throw ModelInstallError.diskFull }
   }
 
+  /// A full disk arrives directly as `CocoaError.fileWriteOutOfSpace` or POSIX `ENOSPC`, or,
+  /// from `URLSessionFetcher`, as a `URLError` (e.g. `.cannotWriteToFile`) whose real cause is
+  /// nested under `NSUnderlyingErrorKey`. Walks that chain, bounded so a cyclic or pathological
+  /// `userInfo` cannot loop forever.
   static func isDiskFull(_ error: any Error) -> Bool {
-    if let cocoa = error as? CocoaError, cocoa.code == .fileWriteOutOfSpace { return true }
-    let ns = error as NSError
-    return ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC)
+    var current: any Error = error
+    for _ in 0..<8 {
+      if let cocoa = current as? CocoaError, cocoa.code == .fileWriteOutOfSpace { return true }
+      let ns = current as NSError
+      if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) { return true }
+      guard let underlying = ns.userInfo[NSUnderlyingErrorKey] as? any Error else { return false }
+      current = underlying
+    }
+    return false
   }
 
   private static func removeEverything(in folder: URL, except keep: URL) {

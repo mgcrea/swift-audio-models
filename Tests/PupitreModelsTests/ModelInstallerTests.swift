@@ -86,6 +86,20 @@ struct ModelInstallerTests {
     #expect(!exists(locations.staging(for: "fake")))
   }
 
+  /// `URLSessionFetcher` reports a full disk as a `URLError` whose real cause is nested under
+  /// `NSUnderlyingErrorKey`, not as a bare `CocoaError` or POSIX error.
+  @Test func aFullDiskBehindAURLErrorSaysSoAndLeavesNoStaging() async {
+    let fetcher = FakeFetcher.serving()
+    let cause = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+    fetcher.set(
+      "weight.bin",
+      .error(URLError(.cannotWriteToFile, userInfo: [NSUnderlyingErrorKey: cause])))
+    await #expect(throws: ModelInstallError.diskFull) {
+      try await installer(fetcher).install(Fixture.entry()) { _ in }
+    }
+    #expect(!exists(locations.staging(for: "fake")))
+  }
+
   @Test func cancellingLeavesNoStaging() async {
     let fetcher = FakeFetcher.serving()
     fetcher.set("weight.bin", .hang)
