@@ -1,0 +1,78 @@
+import Testing
+
+@testable import PupitreModels
+
+@Suite("Demucs chunking")
+struct DemucsChunkingTests {
+  @Test func chunksCoverTheSongWithAQuarterOverlap() {
+    #expect(DemucsChunking.offsets(total: 1000, segment: 400) == [0, 300, 600, 900])
+  }
+
+  /// Review Focus 4: a song shorter than one chunk is one padded chunk.
+  @Test func aShortSongIsOneChunk() {
+    #expect(DemucsChunking.offsets(total: 10, segment: 400) == [0])
+    #expect(DemucsChunking.offsets(total: 0, segment: 400) == [])
+  }
+
+  @Test func weightsAreATrianglePeakingAtOne() {
+    let w = DemucsChunking.weights(segment: 6)
+    let expected: [Float] = [1 / 3, 2 / 3, 1, 1, 2 / 3, 1 / 3]
+    #expect(w == expected)
+  }
+
+  /// Blending a constant with these weights must give the constant back everywhere, which is
+  /// also the proof that no sample ends with zero total weight.
+  @Test func overlapAddOfAConstantIsTheConstant() {
+    let total = 1_234
+    let segment = 400
+    let w = DemucsChunking.weights(segment: segment)
+    var sum = [Float](repeating: 0, count: total)
+    var acc = [Float](repeating: 0, count: total)
+    for offset in DemucsChunking.offsets(total: total, segment: segment) {
+      for i in 0..<min(segment, total - offset) {
+        acc[offset + i] += 0.5 * w[i]
+        sum[offset + i] += w[i]
+      }
+    }
+    #expect(sum.allSatisfy { $0 > 0 })
+    #expect(zip(acc, sum).allSatisfy { abs($0 / $1 - 0.5) < 1e-6 })
+  }
+
+  @Test func normalisationUsesTheMonoMix() {
+    let n = DemucsChunking.normalisation(left: [1, 3, 1, 3], right: [3, 1, 3, 1])
+    #expect(n.mean == 2)
+    #expect(n.std == 1e-8)  // the mono mix is constant: clamped, never zero
+  }
+
+  /// Review Focus 4: silence must not divide by zero.
+  @Test func silenceNormalisesWithoutNaN() {
+    let n = DemucsChunking.normalisation(left: [0, 0, 0], right: [0, 0, 0])
+    #expect(n.mean == 0)
+    #expect(n.std > 0)
+  }
+
+  /// The FP16 package returns Float16 with padded rows; this is that layout, by hand.
+  @Test func readsAPaddedFloat16Array() {
+    // shape (1, 2 stems, 2 channels, 5 samples), rows padded to 6
+    let strides = [24, 12, 6, 1]
+    var raw = [Float16](repeating: -99, count: 24)
+    for stem in 0..<2 {
+      for channel in 0..<2 {
+        for i in 0..<5 {
+          raw[stem * 12 + channel * 6 + i] = Float16(stem * 100 + channel * 10 + i)
+        }
+      }
+    }
+    var out = [Float](repeating: 0, count: 10)  // one stem: [channel 0 | channel 1]
+    raw.withUnsafeBufferPointer { source in
+      out.withUnsafeMutableBufferPointer { destination in
+        for channel in 0..<2 {
+          DemucsChunking.accumulate(
+            source, strides: strides, stem: 1, channel: channel, count: 5,
+            weights: [1, 1, 1, 1, 1], into: destination, at: channel * 5)
+        }
+      }
+    }
+    #expect(out == [100, 101, 102, 103, 104, 110, 111, 112, 113, 114])
+  }
+}
