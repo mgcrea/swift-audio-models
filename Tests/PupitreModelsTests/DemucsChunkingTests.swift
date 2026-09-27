@@ -75,4 +75,42 @@ struct DemucsChunkingTests {
     }
     #expect(out == [100, 101, 102, 103, 104, 110, 111, 112, 113, 114])
   }
+
+  /// The Float32 path goes through vDSP; it must add exactly what the scalar sum adds, over a
+  /// layout whose samples are not contiguous and into a destination that already holds data.
+  @Test func accumulatesFloat32LikeTheScalarSum() {
+    // shape (1, 2 stems, 2 channels, 7 samples), samples interleaved two apart
+    let strides = [28, 14, 1, 2]
+    let raw = (0..<28).map { Float($0) * 0.25 - 3 }
+    let weights: [Float] = [0.5, 1, 0.25, 2, 1, 0.75, 1.5]
+    var out = [Float](repeating: 1, count: 12)
+    raw.withUnsafeBufferPointer { source in
+      out.withUnsafeMutableBufferPointer { destination in
+        DemucsChunking.accumulate(
+          source, strides: strides, stem: 1, channel: 1, count: 7, weights: weights,
+          into: destination, at: 3)
+      }
+    }
+    var expected = [Float](repeating: 1, count: 12)
+    for i in 0..<7 { expected[3 + i] += raw[14 + 1 + i * 2] * weights[i] }
+    #expect(out == expected)
+  }
+
+  /// One chunk of model input: normalised samples, then zeros for the part past the song.
+  @Test func fillsAChunkNormalisedAndZeroPadded() {
+    let samples: [Float] = [1, 2, 3, 4, 5]
+    var chunk = [Float](repeating: 9, count: 10)
+    chunk.withUnsafeMutableBufferPointer { destination in
+      DemucsChunking.fill(
+        destination, at: 2, segment: 6, from: samples, offset: 3, mean: 2, std: 4)
+    }
+    // (4 - 2) / 4, (5 - 2) / 4, then four zeros; the two samples either side untouched.
+    #expect(chunk == [9, 9, 0.5, 0.75, 0, 0, 0, 0, 9, 9])
+  }
+
+  @Test func addsTheWeightsOfAChunk() {
+    var sum: [Float] = [1, 1, 1, 1, 1]
+    DemucsChunking.addWeights([0.5, 0.25, 2], count: 2, into: &sum, at: 2)
+    #expect(sum == [1, 1, 1.5, 1.25, 1])
+  }
 }

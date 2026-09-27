@@ -63,11 +63,10 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
       try Task.checkCancellation()
       let count = min(segment, total - offset)
       input.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, strides in
-        let channelStride = strides[1]
         for (channel, samples) in [audio.left, audio.right].enumerated() {
-          let base = channel * channelStride
-          for i in 0..<count { buffer[base + i] = (samples[offset + i] - mean) / std }
-          for i in count..<segment { buffer[base + i] = 0 }
+          DemucsChunking.fill(
+            buffer, at: channel * strides[1], segment: segment, from: samples, offset: offset,
+            mean: mean, std: std)
         }
       }
       let features = try MLDictionaryFeatureProvider(dictionary: ["audio": input])
@@ -88,7 +87,7 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
             weights: weights, into: destination, at: offset)
         }
       }
-      for i in 0..<count { weightSum[offset + i] += weights[i] }
+      DemucsChunking.addWeights(weights, count: count, into: &weightSum, at: offset)
       progress(index + 1, offsets.count)
     }
 
