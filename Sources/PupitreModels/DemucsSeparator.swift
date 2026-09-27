@@ -12,10 +12,14 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
   private let segment: Int
   private let names: [String]
 
-  public init(compiledModel: URL, entry: ModelEntry) async throws {
+  /// `computeUnits`: the Neural Engine gives identical output and loads slower. On macOS 27
+  /// the GPU gives wrong output whenever another process uses it
+  /// (docs/spikes/2026-09-25-htdemucs-coreml); `.cpuOnly` is exact.
+  public init(
+    compiledModel: URL, entry: ModelEntry, computeUnits: MLComputeUnits = .cpuAndGPU
+  ) async throws {
     let configuration = MLModelConfiguration()
-    // The Neural Engine gives identical output and loads slower; the model card agrees.
-    configuration.computeUnits = .cpuAndGPU
+    configuration.computeUnits = computeUnits
     model = try await MLModel.load(contentsOf: compiledModel, configuration: configuration)
     let description = model.modelDescription
     // Shape 1×2×segment in, 1×stems×2×segment out: channel counts and the output's sample
@@ -44,29 +48,15 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
   public func separate(
     _ audio: StereoAudio, progress: @escaping @Sendable (Int, Int) -> Void
   ) async throws -> Stems {
-    let total = audio.count
-    let stemCount = names.count
-    guard total > 0 else {
-      return Stems(names: names, audio: names.map { _ in StereoAudio(left: [], right: []) })
-    }
-    let (mean, std) = DemucsChunking.normalisation(left: audio.left, right: audio.right)
-    let offsets = DemucsChunking.offsets(total: total, segment: segment)
-    let weights = DemucsChunking.weights(segment: segment)
-    // One array per stem per channel, filled chunk by chunk, de-normalised in place below and
-    // moved into the result — never duplicated into a second, equally large structure.
-    var left = [[Float]](repeating: [Float](repeating: 0, count: total), count: stemCount)
-    var right = [[Float]](repeating: [Float](repeating: 0, count: total), count: stemCount)
-    var weightSum = [Float](repeating: 0, count: total)
     let input = try MLMultiArray(shape: [1, 2, NSNumber(value: segment)], dataType: .float32)
-
-    for (index, offset) in offsets.enumerated() {
-      try Task.checkCancellation()
-      let count = min(segment, total - offset)
+    return try await DemucsChunking.separate(
+      audio, names: names, segment: segment, progress: progress
+    ) { chunk in
       input.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, strides in
-        for (channel, samples) in [audio.left, audio.right].enumerated() {
-          DemucsChunking.fill(
-            buffer, at: channel * strides[1], segment: segment, from: samples, offset: offset,
-            mean: mean, std: std)
+        for channel in 0..<2 {
+          let samples = chunk[(channel * segment)..<((channel + 1) * segment)]
+          _ = UnsafeMutableBufferPointer(rebasing: buffer[(channel * strides[1])...])
+            .initialize(from: samples)
         }
       }
       let features = try MLDictionaryFeatureProvider(dictionary: ["audio": input])
@@ -75,53 +65,11 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
         throw SeparationError.unexpectedModel("no sources in the prediction")
       }
       let strides = sources.strides.map(\.intValue)
-      for stem in 0..<stemCount {
-        try left[stem].withUnsafeMutableBufferPointer { destination in
-          try Self.accumulate(
-            sources, strides: strides, stem: stem, channel: 0, count: count,
-            weights: weights, into: destination, at: offset)
-        }
-        try right[stem].withUnsafeMutableBufferPointer { destination in
-          try Self.accumulate(
-            sources, strides: strides, stem: stem, channel: 1, count: count,
-            weights: weights, into: destination, at: offset)
-        }
+      return { stem, channel, count, weights, destination, start in
+        try Self.accumulate(
+          sources, strides: strides, stem: stem, channel: channel, count: count,
+          weights: weights, into: destination, at: start)
       }
-      DemucsChunking.addWeights(weights, count: count, into: &weightSum, at: offset)
-      progress(index + 1, offsets.count)
-    }
-
-    // De-normalise in place (divide by the summed weights, then undo the global mix
-    // normalisation) and move each channel straight into its `StereoAudio`: `left[stem]` and
-    // `right[stem]` are read once each and never written again, so this is a reference move
-    // under copy-on-write, not a second full-size copy of the song.
-    var stems: [StereoAudio] = []
-    stems.reserveCapacity(stemCount)
-    for stem in 0..<stemCount {
-      Self.denormalise(&left[stem], weightSum: weightSum, mean: mean, std: std)
-      Self.denormalise(&right[stem], weightSum: weightSum, mean: mean, std: std)
-      stems.append(StereoAudio(left: left[stem], right: right[stem]))
-    }
-    return Stems(names: names, audio: stems)
-  }
-
-  /// `channel = channel / weightSum * std + mean`, entirely in place through raw pointers:
-  /// `vDSP_vdiv` and `vDSP_vsmsa` both read a position before they write it, so the same
-  /// buffer standing in as both source and destination is safe, and no second array of the
-  /// song's length is ever allocated.
-  private static func denormalise(
-    _ channel: inout [Float], weightSum: [Float], mean: Float, std: Float
-  ) {
-    channel.withUnsafeMutableBufferPointer { buffer in
-      weightSum.withUnsafeBufferPointer { sum in
-        vDSP_vdiv(
-          sum.baseAddress!, 1, buffer.baseAddress!, 1, buffer.baseAddress!, 1,
-          vDSP_Length(buffer.count))
-      }
-      var scale = std
-      var shift = mean
-      vDSP_vsmsa(
-        buffer.baseAddress!, 1, &scale, &shift, buffer.baseAddress!, 1, vDSP_Length(buffer.count))
     }
   }
 

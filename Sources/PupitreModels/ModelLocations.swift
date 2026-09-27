@@ -1,8 +1,8 @@
 import Foundation
 
 /// Where models live on disk. One folder per model id; inside it a `staging` folder while a
-/// download runs and `<revision>.mlmodelc` once it is ready, so a newer pinned revision never
-/// mixes with the files of an older one.
+/// download runs and `<revision>.mlmodelc` (Core ML) or `<revision>.mlx` (MLX weights) once it
+/// is ready, so a newer pinned revision never mixes with the files of an older one.
 public struct ModelLocations: Sendable {
   public let root: URL
 
@@ -36,8 +36,14 @@ public struct ModelLocations: Sendable {
     folder(for: id).appending(path: "staging", directoryHint: .isDirectory)
   }
 
-  public func compiled(for id: String, revision: String) -> URL {
-    folder(for: id).appending(path: "\(revision).mlmodelc", directoryHint: .isDirectory)
+  public func installed(for id: String, revision: String, format: ModelFormat = .coreML) -> URL {
+    folder(for: id).appending(
+      path: "\(revision).\(format.installedExtension)", directoryHint: .isDirectory)
+  }
+
+  /// Where `source`, installed as model `id`, lives once ready.
+  public func installed(for id: String, source: HuggingFaceSource) -> URL {
+    installed(for: id, revision: source.revision, format: source.format)
   }
 
   /// Bytes on disk under the root, for the Models pane's footer.

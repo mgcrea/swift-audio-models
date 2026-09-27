@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import PupitreModels
@@ -12,6 +13,44 @@ struct DemucsChunkingTests {
   @Test func aShortSongIsOneChunk() {
     #expect(DemucsChunking.offsets(total: 10, segment: 400) == [0])
     #expect(DemucsChunking.offsets(total: 0, segment: 400) == [])
+  }
+
+  /// The whole-song driver, with a "model" that returns its input as every stem: normalising,
+  /// chunking, weighting and de-normalising must give the song back, stem for stem, with the
+  /// last chunk's zero padding dropped.
+  @Test func anIdentityModelGivesTheSongBack() async throws {
+    let total = 1_000
+    let segment = 300
+    let left = (0..<total).map { Float(sin(Double($0) / 7)) * 0.5 + 0.1 }
+    let right = (0..<total).map { Float(cos(Double($0) / 11)) * 0.3 }
+    let chunks = ChunkCount()
+    let stems = try await DemucsChunking.separate(
+      StereoAudio(left: left, right: right), names: ["a", "b"], segment: segment,
+      progress: { done, of in chunks.record(done, of) },
+      predict: { chunk in
+        #expect(chunk.count == 2 * segment)
+        return { _, channel, count, weights, destination, start in
+          for i in 0..<count {
+            destination[start + i] += chunk[channel * segment + i] * weights[i]
+          }
+        }
+      })
+    #expect(stems.names == ["a", "b"])
+    for stem in stems.audio {
+      #expect(zip(stem.left, left).allSatisfy { abs($0 - $1) < 1e-5 })
+      #expect(zip(stem.right, right).allSatisfy { abs($0 - $1) < 1e-5 })
+    }
+    #expect(chunks.last == [5, 5])  // offsets 0, 225, 450, 675, 900
+  }
+
+  @Test func anEmptySongGivesEmptyStemsWithoutRunningTheModel() async throws {
+    let stems = try await DemucsChunking.separate(
+      StereoAudio(left: [], right: []), names: ["a"], segment: 300, progress: { _, _ in },
+      predict: { _ in
+        Issue.record("the model ran on an empty song")
+        return { _, _, _, _, _, _ in }
+      })
+    #expect(stems.audio.map(\.count) == [0])
   }
 
   @Test func weightsAreATrianglePeakingAtOne() {
@@ -113,4 +152,12 @@ struct DemucsChunkingTests {
     DemucsChunking.addWeights([0.5, 0.25, 2], count: 2, into: &sum, at: 2)
     #expect(sum == [1, 1, 1.5, 1.25, 1])
   }
+}
+
+/// The last progress report, from any thread.
+private final class ChunkCount: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value: [Int] = []
+  func record(_ done: Int, _ total: Int) { lock.withLock { value = [done, total] } }
+  var last: [Int] { lock.withLock { value } }
 }

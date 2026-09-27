@@ -4,13 +4,14 @@ import Foundation
 /// (`shasum -a 256`, `stat`) at the pinned revision, never from a web page.
 public enum ModelRegistry {
   public static let all: [ModelEntry] = [
-    .demucs4Stem, .demucs6Stem, .beatThis, .basicPitch, .btc,
+    .demucs6StemMLX, .demucs4Stem, .demucs6Stem, .beatThis, .basicPitch, .btc,
   ]
 
   /// The model a step uses until the user picks another, when it is installed. Six stems for
-  /// separation, because the piano is the part a Pupitre player most often wants.
+  /// separation, because the piano is the part a Pupitre player most often wants, through
+  /// MLX, because Core ML's GPU path is wrong under load on macOS 27.
   public static let defaultIDs: [PipelineStep: String] = [
-    .separate: ModelEntry.demucs6Stem.id
+    .separate: ModelEntry.demucs6StemMLX.id
   ]
 
   public static func entries(for step: PipelineStep) -> [ModelEntry] {
@@ -32,6 +33,33 @@ extension ModelEntry {
     MIT License. Source: https://github.com/facebookresearch/demucs. Core ML conversion by \
     Dejan Nikolic (MIT).
     """
+
+  static let demucsMLXAttribution = """
+    This product uses Hybrid Transformer Demucs by Meta Platforms, Inc., licensed under the \
+    MIT License. Source: https://github.com/facebookresearch/demucs.
+    """
+
+  /// Our own export of the PyTorch weights for `HTDemucsNetwork` (docs/models/htdemucs-6s-mlx),
+  /// published 2026-09-27 and checked against PyTorch on a real song: every stem above 100 dB.
+  static let demucs6StemMLX = ModelEntry(
+    id: "demucs-6s-mlx",
+    step: .separate,
+    displayName: "Demucs, 6 stems",
+    summary: "Also separates piano and guitar, so you can learn the piano part.",
+    source: .huggingFace(
+      HuggingFaceSource(
+        repo: "mgcrea/pupitre-models",
+        revision: "ebd983f5636006a71e0fb4e2489f7114ed251870",
+        packagePath: "htdemucs-6s-mlx",
+        files: [
+          ModelFile(
+            path: "htdemucs-6s-mlx/htdemucs_6s.safetensors", bytes: 109_714_420,
+            sha256: "c6769b2f77654ab88e4bc7d0952fa1ce65968862e8a0a28beea358468940b9ab")
+        ],
+        format: .mlx)),
+    license: .mit,
+    attribution: demucsMLXAttribution,
+    outputs: ["drums", "bass", "other", "vocals", "guitar", "piano"])
 
   /// Verified 2026-09-25: see docs/spikes/2026-09-25-htdemucs-coreml.
   static let demucs4Stem = ModelEntry(
@@ -66,8 +94,8 @@ extension ModelEntry {
   static let demucs6Stem = ModelEntry(
     id: "demucs-6s-fp32",
     step: .separate,
-    displayName: "Demucs, 6 stems",
-    summary: "Also separates piano and guitar, so you can learn the piano part.",
+    displayName: "Demucs, 6 stems (Core ML)",
+    summary: "The same six stems through Core ML, a larger download.",
     source: .huggingFace(
       HuggingFaceSource(
         repo: "mgcrea/pupitre-models",

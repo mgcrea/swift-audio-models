@@ -23,13 +23,28 @@ struct ModelInstallerTests {
     let url = try await installer(.serving(), compiler).install(entry) { updates.append($0) }
 
     let source = try #require(entry.huggingFace)
-    #expect(url == locations.compiled(for: "fake", revision: source.revision))
+    #expect(url == locations.installed(for: "fake", revision: source.revision))
     #expect(exists(url.appending(path: "marker")))
     #expect(!exists(locations.staging(for: "fake")))
     let package = try #require(compiler.compiledPackages.first)
     #expect(package.lastPathComponent == "Fake.mlpackage")
     #expect(updates.all.last == .compiling)
     #expect(updates.all.contains(.downloading(received: entry.totalBytes, total: entry.totalBytes)))
+  }
+
+  @Test func mlxWeightsAreInstalledAsDownloadedWithoutCompiling() async throws {
+    let compiler = FakeCompiler()
+    let entry = Fixture.mlxEntry()
+    let updates = Updates()
+    let url = try await installer(.serving(), compiler).install(entry) { updates.append($0) }
+
+    let source = try #require(entry.huggingFace)
+    #expect(url == locations.installed(for: "fake-mlx", source: source))
+    #expect(url.lastPathComponent == "\(source.revision).mlx")
+    #expect(try Data(contentsOf: url.appending(path: "weights.safetensors")) == Fixture.weights)
+    #expect(compiler.compiledPackages.isEmpty)
+    #expect(!updates.all.contains(.compiling))
+    #expect(!exists(locations.staging(for: "fake-mlx")))
   }
 
   @Test func aWrongSizeFailsNamingTheFile() async {
@@ -132,7 +147,7 @@ struct ModelInstallerTests {
       try await installer(.serving(), compiler).install(entry) { _ in }
     }
     let revision = entry.huggingFace!.revision
-    #expect(!exists(locations.compiled(for: "fake", revision: revision)))
+    #expect(!exists(locations.installed(for: "fake", revision: revision)))
     #expect(!exists(locations.staging(for: "fake")))
   }
 
@@ -153,7 +168,7 @@ struct ModelInstallerTests {
   }
 
   @Test func aNewRevisionReplacesTheOldOne() async throws {
-    let old = locations.compiled(for: "fake", revision: String(repeating: "b", count: 40))
+    let old = locations.installed(for: "fake", revision: String(repeating: "b", count: 40))
     try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
     let url = try await installer(.serving()).install(Fixture.entry()) { _ in }
     #expect(exists(url))

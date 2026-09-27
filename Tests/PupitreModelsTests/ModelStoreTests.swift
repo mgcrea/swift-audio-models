@@ -27,7 +27,7 @@ struct ModelStoreTests {
 
   private func fakeInstalled(_ entry: ModelEntry, revision: String? = nil) throws -> URL {
     let rev = revision ?? entry.huggingFace!.revision
-    let url = locations.compiled(for: entry.id, revision: rev)
+    let url = locations.installed(for: entry.id, revision: rev)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
   }
@@ -39,6 +39,30 @@ struct ModelStoreTests {
     #expect(s.state(of: a) == .ready(ready))
     #expect(s.state(of: b) == .outdated(old))
     #expect(s.state(of: planned) == nil)
+  }
+
+  /// An MLX model is a `<revision>.mlx` folder: ready at the pinned revision, outdated at
+  /// another, and never mistaken for a Core ML one.
+  @Test func launchReadsAnMLXModelFromDisk() throws {
+    let mlx = Fixture.mlxEntry(id: "m")
+    let old = String(repeating: "c", count: 40)
+    let s = { () -> ModelStore in
+      ModelStore(
+        installer: ModelInstaller(locations: locations, fetcher: FakeFetcher.serving()),
+        registry: [mlx], defaultIDs: [:], defaults: defaults)
+    }
+    let folder = locations.installed(for: "m", revision: old, format: .mlx)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    // A Core ML folder of the pinned revision is not this model.
+    try FileManager.default.createDirectory(
+      at: locations.installed(for: "m", revision: mlx.huggingFace!.revision),
+      withIntermediateDirectories: true)
+    #expect(s().state(of: mlx) == .outdated(folder))
+
+    let current = locations.installed(for: "m", source: mlx.huggingFace!)
+    try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+    #expect(s().state(of: mlx) == .ready(current))
+    #expect(s().installedURL(for: .separate) == current)
   }
 
   /// Review Focus 3: the app quit mid-download.
@@ -130,7 +154,7 @@ struct ModelStoreTests {
     #expect(s.activeID(for: .separate) == "a")  // the default
     s.uninstall(a)
     #expect(s.activeID(for: .separate) == nil)
-    #expect(s.compiledURL(for: .separate) == nil)
+    #expect(s.installedURL(for: .separate) == nil)
   }
 
   @Test func withoutADefaultTheFirstInstalledIsActive() throws {
@@ -158,7 +182,7 @@ struct ModelStoreTests {
     let old = try fakeInstalled(a, revision: String(repeating: "d", count: 40))
     let s = store()
     #expect(s.activeID(for: .separate) == "a")
-    #expect(s.compiledURL(for: .separate) == old)
+    #expect(s.installedURL(for: .separate) == old)
   }
 
   /// Spec: "the old folder stays usable until the new one is ready".
@@ -174,11 +198,11 @@ struct ModelStoreTests {
     }
     #expect(s.isUsable(a))
     #expect(s.activeID(for: .separate) == "a")
-    #expect(s.compiledURL(for: .separate) == old)
+    #expect(s.installedURL(for: .separate) == old)
     s.cancel(a)
     await task.value
     #expect(s.state(of: a) == .outdated(old))
-    #expect(s.compiledURL(for: .separate) == old)
+    #expect(s.installedURL(for: .separate) == old)
     #expect(s.lastError(of: a) == nil)
   }
 
@@ -192,14 +216,14 @@ struct ModelStoreTests {
     #expect(s.state(of: a) == .outdated(old))
     #expect(s.lastError(of: a) == ModelInstallError.diskFull.localizedDescription)
     #expect(s.activeID(for: .separate) == "a")
-    #expect(s.compiledURL(for: .separate) == old)
+    #expect(s.installedURL(for: .separate) == old)
 
     fetcher.set("Manifest.json", .data(Fixture.manifest))
     let retry = s.install(a)
     #expect(s.lastError(of: a) == nil)
     await retry.value
     #expect(
-      s.state(of: a) == .ready(locations.compiled(for: "a", revision: a.huggingFace!.revision)))
+      s.state(of: a) == .ready(locations.installed(for: "a", revision: a.huggingFace!.revision)))
   }
 
   @Test func aModelWhoseUpdateFailedCanBeRemoved() async throws {
@@ -212,7 +236,7 @@ struct ModelStoreTests {
     #expect(s.state(of: a) == .notInstalled)
     #expect(s.lastError(of: a) == nil)
     #expect(!s.isUsable(a))
-    #expect(s.compiledURL(for: .separate) == nil)
+    #expect(s.installedURL(for: .separate) == nil)
   }
 
   @Test func retryingAfterAFailureEndsReady() async {
@@ -227,7 +251,7 @@ struct ModelStoreTests {
     fetcher.set("weight.bin", .data(Fixture.weights))
     await s.install(a).value
     #expect(
-      s.state(of: a) == .ready(locations.compiled(for: "a", revision: a.huggingFace!.revision)))
+      s.state(of: a) == .ready(locations.installed(for: "a", revision: a.huggingFace!.revision)))
     #expect(s.lastError(of: a) == nil)
   }
 

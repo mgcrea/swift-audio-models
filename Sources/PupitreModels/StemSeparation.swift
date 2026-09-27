@@ -40,10 +40,26 @@ public protocol StemSeparator: Sendable {
 
 public enum SeparationError: Error, Equatable, LocalizedError {
   case unexpectedModel(String)
+  /// The GPU computes float32 at reduced precision (the relative error of a test product),
+  /// which would give audibly wrong stems.
+  case imprecise(Double)
 
   public var errorDescription: String? {
     switch self {
     case .unexpectedModel(let detail): "The separation model isn't what Pupitre expects: \(detail)."
+    case .imprecise(let error):
+      "The GPU isn't computing at the precision separation needs (relative error "
+        + "\(error.formatted(.number.notation(.scientific).precision(.significantDigits(2))))), "
+        + "so the stems would be wrong."
     }
+  }
+}
+
+/// Loads the separator that runs `entry`, installed at `url`: a compiled Core ML model or a
+/// folder of MLX weights, as the entry's format says.
+public func loadSeparator(for entry: ModelEntry, at url: URL) async throws -> any StemSeparator {
+  switch entry.huggingFace?.format ?? .coreML {
+  case .coreML: try await DemucsSeparator(compiledModel: url, entry: entry)
+  case .mlx: try await MLXDemucsSeparator(weights: url, entry: entry)
   }
 }

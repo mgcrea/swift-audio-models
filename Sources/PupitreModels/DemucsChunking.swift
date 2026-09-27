@@ -1,10 +1,96 @@
 import Accelerate
 
-/// The pure half of running Demucs over a whole song, as `demucs.separate` does it: normalise
-/// by the mono mix, cut fixed-length chunks with a 25% overlap, weight each chunk with a
-/// triangle, and divide by the summed weights. Kept apart from Core ML so it is tested without
-/// a model.
+/// Running Demucs over a whole song, as `demucs.separate` does it: normalise by the mono mix,
+/// cut fixed-length chunks with a 25% overlap, weight each chunk with a triangle, and divide
+/// by the summed weights. The model itself is a closure, so the Core ML and MLX separators
+/// share this and it is tested without a model.
 enum DemucsChunking {
+  /// What a model returned for one chunk: adds the first `count` samples of one stem's
+  /// channel, times `weights`, into `destination` from `start`.
+  typealias ChunkOutput = (
+    _ stem: Int, _ channel: Int, _ count: Int, _ weights: [Float],
+    _ destination: UnsafeMutableBufferPointer<Float>, _ start: Int
+  ) throws -> Void
+
+  /// Separates `audio` with `predict`, which gets one normalised chunk (left then right,
+  /// `segment` samples each, the tail zero-padded) and returns its stems in `names` order.
+  static func separate(
+    _ audio: StereoAudio, names: [String], segment: Int,
+    progress: @Sendable (Int, Int) -> Void,
+    predict: (_ chunk: [Float]) async throws -> ChunkOutput
+  ) async throws -> Stems {
+    let total = audio.count
+    let stemCount = names.count
+    guard total > 0 else {
+      return Stems(names: names, audio: names.map { _ in StereoAudio(left: [], right: []) })
+    }
+    let (mean, std) = normalisation(left: audio.left, right: audio.right)
+    let offsets = offsets(total: total, segment: segment)
+    let weights = weights(segment: segment)
+    // One array per stem per channel, filled chunk by chunk, de-normalised in place below and
+    // moved into the result — never duplicated into a second, equally large structure.
+    var left = [[Float]](repeating: [Float](repeating: 0, count: total), count: stemCount)
+    var right = [[Float]](repeating: [Float](repeating: 0, count: total), count: stemCount)
+    var weightSum = [Float](repeating: 0, count: total)
+    var chunk = [Float](repeating: 0, count: 2 * segment)
+
+    for (index, offset) in offsets.enumerated() {
+      try Task.checkCancellation()
+      let count = min(segment, total - offset)
+      chunk.withUnsafeMutableBufferPointer { buffer in
+        for (channel, samples) in [audio.left, audio.right].enumerated() {
+          fill(
+            buffer, at: channel * segment, segment: segment, from: samples, offset: offset,
+            mean: mean, std: std)
+        }
+      }
+      let output = try await predict(chunk)
+      for stem in 0..<stemCount {
+        try left[stem].withUnsafeMutableBufferPointer { destination in
+          try output(stem, 0, count, weights, destination, offset)
+        }
+        try right[stem].withUnsafeMutableBufferPointer { destination in
+          try output(stem, 1, count, weights, destination, offset)
+        }
+      }
+      addWeights(weights, count: count, into: &weightSum, at: offset)
+      progress(index + 1, offsets.count)
+    }
+
+    // De-normalise in place (divide by the summed weights, then undo the global mix
+    // normalisation) and move each channel straight into its `StereoAudio`: `left[stem]` and
+    // `right[stem]` are read once each and never written again, so this is a reference move
+    // under copy-on-write, not a second full-size copy of the song.
+    var stems: [StereoAudio] = []
+    stems.reserveCapacity(stemCount)
+    for stem in 0..<stemCount {
+      denormalise(&left[stem], weightSum: weightSum, mean: mean, std: std)
+      denormalise(&right[stem], weightSum: weightSum, mean: mean, std: std)
+      stems.append(StereoAudio(left: left[stem], right: right[stem]))
+    }
+    return Stems(names: names, audio: stems)
+  }
+
+  /// `channel = channel / weightSum * std + mean`, entirely in place through raw pointers:
+  /// `vDSP_vdiv` and `vDSP_vsmsa` both read a position before they write it, so the same
+  /// buffer standing in as both source and destination is safe, and no second array of the
+  /// song's length is ever allocated.
+  private static func denormalise(
+    _ channel: inout [Float], weightSum: [Float], mean: Float, std: Float
+  ) {
+    channel.withUnsafeMutableBufferPointer { buffer in
+      weightSum.withUnsafeBufferPointer { sum in
+        vDSP_vdiv(
+          sum.baseAddress!, 1, buffer.baseAddress!, 1, buffer.baseAddress!, 1,
+          vDSP_Length(buffer.count))
+      }
+      var scale = std
+      var shift = mean
+      vDSP_vsmsa(
+        buffer.baseAddress!, 1, &scale, &shift, buffer.baseAddress!, 1, vDSP_Length(buffer.count))
+    }
+  }
+
   static func offsets(total: Int, segment: Int, overlap: Double = 0.25) -> [Int] {
     guard total > 0, segment > 0 else { return [] }
     let stride = max(1, Int((1 - overlap) * Double(segment)))

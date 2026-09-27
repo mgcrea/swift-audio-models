@@ -115,22 +115,23 @@ public final class ModelStore {
     guard let url = installed[entry.id], let source = entry.huggingFace else {
       return .notInstalled
     }
-    return url == locations.compiled(for: entry.id, revision: source.revision)
+    return url == locations.installed(for: entry.id, source: source)
       ? .ready(url) : .outdated(url)
   }
 
   private func diskState(of entry: ModelEntry) -> InstallState {
     guard let source = entry.huggingFace else { return .notInstalled }
-    let current = locations.compiled(for: entry.id, revision: source.revision)
+    let current = locations.installed(for: entry.id, source: source)
     if FileManager.default.fileExists(atPath: current.path()) { return .ready(current) }
     let folder = locations.folder(for: entry.id)
     let children =
       (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))
       ?? []
     // Rebuilt from `folder` (not the enumerated URL) so it matches byte-for-byte what
-    // `locations.compiled(for:revision:)` would produce: `contentsOfDirectory` can hand back a
+    // `locations.installed(for:source:)` would produce: `contentsOfDirectory` can hand back a
     // URL with `/var` resolved to `/private/var`, which otherwise compares unequal.
-    if let older = children.first(where: { $0.pathExtension == "mlmodelc" }) {
+    let installedExtension = source.format.installedExtension
+    if let older = children.first(where: { $0.pathExtension == installedExtension }) {
       return .outdated(folder.appending(path: older.lastPathComponent, directoryHint: .isDirectory))
     }
     return .notInstalled
@@ -237,8 +238,9 @@ public final class ModelStore {
     defaults.set(id, forKey: Self.activeKey(step))
   }
 
-  /// The compiled model the step should load, or nil when the step has no usable model.
-  public func compiledURL(for step: PipelineStep) -> URL? {
+  /// The installed model the step should load (a compiled Core ML model or a folder of MLX
+  /// weights, as its entry's format says), or nil when the step has no usable model.
+  public func installedURL(for step: PipelineStep) -> URL? {
     guard let id = activeID(for: step), let entry = registry.first(where: { $0.id == id })
     else { return nil }
     return url(of: entry)

@@ -47,6 +47,26 @@ enum Fixture {
           ])),
       license: .mit)
   }
+
+  /// An MLX model: one weights file in a folder, installed as downloaded.
+  static func mlxEntry(
+    id: String = "fake-mlx", revision: String = String(repeating: "a", count: 40)
+  )
+    -> ModelEntry
+  {
+    ModelEntry(
+      id: id, step: .separate, displayName: id, summary: "",
+      source: .huggingFace(
+        HuggingFaceSource(
+          repo: "test/\(id)", revision: revision, packagePath: "Fake",
+          files: [
+            ModelFile(
+              path: "Fake/weights.safetensors", bytes: Int64(weights.count),
+              sha256: sha256Hex(weights))
+          ],
+          format: .mlx)),
+      license: .mit)
+  }
 }
 
 /// Serves bytes by URL path suffix. Behaviour per suffix: normal data, an error, or hanging
@@ -63,11 +83,11 @@ final class FakeFetcher: FileFetcher, @unchecked Sendable {
 
   init(_ responses: [String: Response]) { self.responses = responses }
 
-  /// The three fixture files, served correctly.
+  /// The fixture files, served correctly: the package's three and the MLX weights.
   static func serving(weights: Data = Fixture.weights) -> FakeFetcher {
     FakeFetcher([
       "Manifest.json": .data(Fixture.manifest), "model.mlmodel": .data(Fixture.model),
-      "weight.bin": .data(weights),
+      "weight.bin": .data(weights), "weights.safetensors": .data(weights),
     ])
   }
 

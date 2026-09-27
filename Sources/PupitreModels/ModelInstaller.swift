@@ -33,9 +33,9 @@ public enum ModelInstallError: Error, Equatable, LocalizedError {
 }
 
 /// Downloads a model's files one by one into its staging folder, checks each against the
-/// registry, compiles the package and moves the result into place. Anything that stops it
-/// (an error or cancellation) deletes the staging folder, so a model is either fully installed
-/// or not there at all.
+/// registry, compiles a Core ML package (MLX weights need nothing) and moves the result into
+/// place. Anything that stops it (an error or cancellation) deletes the staging folder, so a
+/// model is either fully installed or not there at all.
 public struct ModelInstaller: Sendable {
   public let locations: ModelLocations
   private let fetcher: any FileFetcher
@@ -87,31 +87,41 @@ public struct ModelInstaller: Sendable {
         progress(.downloading(received: done, total: total))
       }
       try Task.checkCancellation()
-      progress(.compiling)
-      let compiled: URL
-      do {
-        compiled = try await compiler.compile(staging.appending(path: source.packagePath))
-      } catch is CancellationError {
-        throw CancellationError()
-      } catch {
-        throw ModelInstallError.compileFailed(error.localizedDescription)
-      }
+      if source.format == .coreML { progress(.compiling) }
+      let prepared = try await prepare(staging.appending(path: source.packagePath), source)
       // The compiler may finish its work regardless of a cancel that came in meanwhile, and a
       // cancel during Preparing must not install.
       do {
         try Task.checkCancellation()
       } catch {
-        try? files.removeItem(at: compiled)
+        try? files.removeItem(at: prepared)
         throw error
       }
-      let target = locations.compiled(for: entry.id, revision: source.revision)
+      let target = locations.installed(for: entry.id, source: source)
       try? files.removeItem(at: target)
-      try Self.mappingDiskFull { try files.moveItem(at: compiled, to: target) }
+      try Self.mappingDiskFull { try files.moveItem(at: prepared, to: target) }
       Self.removeEverything(in: locations.folder(for: entry.id), except: target)
       return target
     } catch {
       try? files.removeItem(at: staging)
       throw error
+    }
+  }
+
+  /// Turns the downloaded folder into what gets installed: a Core ML package is compiled; MLX
+  /// weights are used as downloaded.
+  private func prepare(_ downloaded: URL, _ source: HuggingFaceSource) async throws -> URL {
+    switch source.format {
+    case .mlx:
+      return downloaded
+    case .coreML:
+      do {
+        return try await compiler.compile(downloaded)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        throw ModelInstallError.compileFailed(error.localizedDescription)
+      }
     }
   }
 

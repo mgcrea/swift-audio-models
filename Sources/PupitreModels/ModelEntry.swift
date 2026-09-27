@@ -30,21 +30,43 @@ public struct License: Hashable, Sendable {
     name: "Apache 2.0", url: URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!)
 }
 
-/// A Core ML package on Hugging Face, pinned to a commit. A package is a folder, so it is
-/// downloaded file by file and rebuilt under `packagePath`.
+/// What a downloaded model is, which decides how it is installed and which separator runs it.
+public enum ModelFormat: Hashable, Sendable {
+  /// A Core ML `.mlpackage`, compiled to `<revision>.mlmodelc` on install.
+  case coreML
+  /// Weights for an MLX network written in Swift, installed as downloaded in `<revision>.mlx`.
+  case mlx
+
+  /// The extension of the installed folder, `<revision>.<extension>`.
+  public var installedExtension: String {
+    switch self {
+    case .coreML: "mlmodelc"
+    case .mlx: "mlx"
+    }
+  }
+}
+
+/// A model folder on Hugging Face, pinned to a commit, downloaded file by file and rebuilt
+/// under `packagePath`.
 public struct HuggingFaceSource: Hashable, Sendable {
   public let repo: String
   /// A full 40-hex commit, never a branch: a branch can move under a shipped app.
   public let revision: String
-  /// The `.mlpackage` folder inside the repository; every file path starts with it.
+  /// The folder inside the repository that becomes the installed model (a `.mlpackage` for
+  /// Core ML, the weights' folder for MLX); every file path starts with it.
   public let packagePath: String
   public let files: [ModelFile]
+  public let format: ModelFormat
 
-  public init(repo: String, revision: String, packagePath: String, files: [ModelFile]) {
+  public init(
+    repo: String, revision: String, packagePath: String, files: [ModelFile],
+    format: ModelFormat = .coreML
+  ) {
     self.repo = repo
     self.revision = revision
     self.packagePath = packagePath
     self.files = files
+    self.format = format
   }
 
   public func url(for file: ModelFile) -> URL {
