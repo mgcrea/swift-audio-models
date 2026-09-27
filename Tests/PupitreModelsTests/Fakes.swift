@@ -44,7 +44,7 @@ enum Fixture {
           files: [
             file("Manifest.json", manifest), file("Data/model.mlmodel", model),
             file("Data/weights/weight.bin", weights),
-          ])),
+          ], format: .coreML)),
       license: .mit)
   }
 

@@ -14,7 +14,8 @@ import MLX
 /// throughout: the frequency branch is (B, Fr, T, C), the time branch (B, L, C).
 ///
 /// Checked layer by layer against PyTorch at 100–126 dB, and at 86–122 dB per stem on a
-/// real chunk (docs/spikes/2026-09-27-htdemucs-mlx). Not thread-safe: one call at a time.
+/// real chunk (docs/spikes/2026-09-27-htdemucs-mlx). Holds no mutable state: everything that
+/// depends only on the segment length is computed once, in `init`.
 final class HTDemucsNetwork {
   static let nfft = 4096
   static let hop = 1024
@@ -25,14 +26,21 @@ final class HTDemucsNetwork {
   private let depth: Int
   private let transformerLayers: Int
   private let w: [String: MLXArray]
-  private var embeddings: [String: MLXArray] = [:]
-  private lazy var window: MLXArray = {
-    let n = Double(Self.nfft)
-    return MLXArray((0..<Self.nfft).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / n)) })
-  }()
+  /// Periodic Hann, as `torch.hann_window`.
+  private let window: MLXArray
+  /// Gathers for `spec`: the two reflect pads, then the STFT frames.
+  private let padIndices: MLXArray
+  private let centerIndices: MLXArray
+  private let frameIndices: MLXArray
+  /// The overlap-added squared window `ispec` divides by, (1, frames + 3, hop).
+  private let envelope: MLXArray
+  /// The transformer's positional embeddings, (T × Fr, C) and (T, C).
+  private let embedding2d: MLXArray
+  private let embedding1d: MLXArray
 
-  /// Throws `SeparationError.unexpectedModel` when the weights are not an HTDemucs this port
-  /// runs.
+  /// Throws `SeparationError.unexpectedModel` unless the weights are exactly the tensors this
+  /// port reads: a missing one, or one for a feature it does not implement (encoder norms,
+  /// DConv LSTM or attention, bottom channels), is refused here rather than mis-run.
   init(weights: [String: MLXArray], segment: Int) throws {
     func count(_ key: (Int) -> String) -> Int {
       var n = 0
@@ -41,19 +49,96 @@ final class HTDemucsNetwork {
     }
     depth = count { "encoder.\($0).conv.weight" }
     transformerLayers = count { "crosstransformer.layers.\($0).norm1.weight" }
-    guard depth > 0, count({ "tencoder.\($0).conv.weight" }) == depth,
-      count({ "decoder.\($0).conv_tr.weight" }) == depth,
-      count({ "tdecoder.\($0).conv_tr.weight" }) == depth, transformerLayers > 0,
-      weights["freq_emb"] != nil, weights["channel_upsampler.weight"] == nil,
+    let expected = Self.expectedKeys(depth: depth, layers: transformerLayers) { prefix in
+      count { "\(prefix).dconv.layers.\($0).0.weight" }
+    }
+    guard depth > 0, transformerLayers > 0, Set(weights.keys) == expected,
       let timeOut = weights["tdecoder.\(depth - 1).conv_tr.bias"],
-      let freqOut = weights["decoder.\(depth - 1).conv_tr.bias"]
+      let freqOut = weights["decoder.\(depth - 1).conv_tr.bias"],
+      let channels = weights["crosstransformer.norm_in.weight"]?.dim(0)
     else { throw SeparationError.unexpectedModel("not an HTDemucs this version runs") }
     sources = timeOut.dim(0) / 2
-    guard freqOut.dim(0) == sources * 4, segment > 0 else {
-      throw SeparationError.unexpectedModel("its time and frequency outputs disagree")
+    guard freqOut.dim(0) == sources * 4, segment > 0, channels % 4 == 0 else {
+      throw SeparationError.unexpectedModel("its layers disagree on their sizes")
     }
     self.segment = segment
     w = weights
+
+    let (nfft, hop) = (Self.nfft, Self.hop)
+    window = MLXArray(
+      (0..<nfft).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(nfft))) })
+    let le = (segment + hop - 1) / hop
+    let pad = hop / 2 * 3
+    padIndices = Self.reflectIndices(length: segment, left: pad, right: pad + le * hop - segment)
+    let paddedLength = le * hop + 2 * pad
+    centerIndices = Self.reflectIndices(length: paddedLength, left: nfft / 2, right: nfft / 2)
+    let frames = 1 + paddedLength / hop  // torch.stft: 1 + (paddedLength + nfft - nfft) / hop
+    frameIndices = MLXArray(
+      (0..<frames).flatMap { f in (0..<nfft).map { Int32(f * hop + $0) } }, [frames, nfft])
+    let k = nfft / hop
+    let squared = (window * window).reshaped(k, hop)
+    var sum = MLXArray.zeros([frames + k - 1, hop])
+    for j in 0..<k {
+      sum = sum + padded(broadcast(squared[j], to: [frames, hop]), widths: [[j, k - 1 - j], 0])
+    }
+    envelope = sum.reshaped(1, -1, hop)
+    // The bottom of the network: frequencies divided by 4 per level, time frames unchanged;
+    // the time branch divided by 4 per level, rounded up.
+    var timeLength = segment
+    for _ in 0..<depth { timeLength = (timeLength + 3) / 4 }
+    embedding2d = Self.embedding2d(channels: channels, height: (nfft / 2) >> (2 * depth), width: le)
+    embedding1d = Self.embedding1d(length: timeLength, channels: channels)
+    eval(window, padIndices, centerIndices, frameIndices, envelope, embedding2d, embedding1d)
+  }
+
+  /// Every tensor name the forward pass reads, for `depth` levels, `layers` transformer layers
+  /// and each prefix's DConv depth.
+  private static func expectedKeys(
+    depth: Int, layers: Int, dconvDepth: (String) -> Int
+  ) -> Set<String> {
+    var keys: Set<String> = ["freq_emb"]
+    func affine(_ name: String) { keys.formUnion(["\(name).weight", "\(name).bias"]) }
+    func dconv(_ prefix: String) {
+      for d in 0..<dconvDepth(prefix) {
+        let l = "\(prefix).dconv.layers.\(d)"
+        for part in ["0", "1", "3", "4"] { affine("\(l).\(part)") }
+        keys.insert("\(l).6.scale")
+      }
+    }
+    for i in 0..<depth {
+      for prefix in ["encoder.\(i)", "tencoder.\(i)"] {
+        affine("\(prefix).conv")
+        affine("\(prefix).rewrite")
+        dconv(prefix)
+      }
+      for prefix in ["decoder.\(i)", "tdecoder.\(i)"] {
+        affine("\(prefix).conv_tr")
+        affine("\(prefix).rewrite")
+        dconv(prefix)
+      }
+    }
+    affine("crosstransformer.norm_in")
+    affine("crosstransformer.norm_in_t")
+    for i in 0..<layers {
+      for branch in ["layers", "layers_t"] {
+        let l = "crosstransformer.\(branch).\(i)"
+        let attention = i % 2 == 0 ? "self_attn" : "cross_attn"
+        keys.formUnion(["\(l).\(attention).in_proj_weight", "\(l).\(attention).in_proj_bias"])
+        affine("\(l).\(attention).out_proj")
+        for name in ["linear1", "linear2", "norm1", "norm2", "norm_out"] { affine("\(l).\(name)") }
+        if i % 2 == 1 { affine("\(l).norm3") }
+        keys.formUnion(["\(l).gamma_1.scale", "\(l).gamma_2.scale"])
+      }
+    }
+    return keys
+  }
+
+  /// Indices reflecting `length` samples by `left` and `right`, without repeating the edge,
+  /// as `F.pad(mode="reflect")`.
+  private static func reflectIndices(length n: Int, left: Int, right: Int) -> MLXArray {
+    MLXArray(
+      (0..<left).map { Int32(left - $0) } + (0..<n).map { Int32($0) }
+        + (0..<right).map { Int32(n - 2 - $0) })
   }
 
   private func p(_ name: String) -> MLXArray {
@@ -197,11 +282,9 @@ final class HTDemucsNetwork {
     return groupNorm1(x, l + ".norm_out")
   }
 
-  /// `create_2d_sin_embedding` as (T × Fr, C), token t × Fr + f, computed in float32 as
-  /// PyTorch does.
-  private func embedding2d(channels c: Int, height fr: Int, width t: Int) -> MLXArray {
-    let key = "2d \(c) \(fr) \(t)"
-    if let cached = embeddings[key] { return cached }
+  /// `create_2d_sin_embedding` as (T × Fr, C), token t × Fr + f, in float32 as PyTorch
+  /// computes it.
+  private static func embedding2d(channels c: Int, height fr: Int, width t: Int) -> MLXArray {
     let half = c / 2
     var pe = [Float](repeating: 0, count: t * fr * c)
     for j in stride(from: 0, to: half, by: 2) {
@@ -216,15 +299,11 @@ final class HTDemucsNetwork {
         }
       }
     }
-    let result = MLXArray(pe, [t * fr, c])
-    embeddings[key] = result
-    return result
+    return MLXArray(pe, [t * fr, c])
   }
 
   /// `create_sin_embedding` with no shift, as (T, C).
-  private func embedding1d(length t: Int, channels c: Int) -> MLXArray {
-    let key = "1d \(t) \(c)"
-    if let cached = embeddings[key] { return cached }
+  private static func embedding1d(length t: Int, channels c: Int) -> MLXArray {
     let half = c / 2
     var pe = [Float](repeating: 0, count: t * c)
     for a in 0..<half {
@@ -235,17 +314,14 @@ final class HTDemucsNetwork {
         pe[ti * c + half + a] = sin(phase)
       }
     }
-    let result = MLXArray(pe, [t, c])
-    embeddings[key] = result
-    return result
+    return MLXArray(pe, [t, c])
   }
 
   private func crossTransformer(_ x: MLXArray, _ xt: MLXArray) -> (MLXArray, MLXArray) {
     let (b, fr, t1, c) = (x.dim(0), x.dim(1), x.dim(2), x.dim(3))
     var x = x.transposed(0, 2, 1, 3).reshaped(b, t1 * fr, c)
-    x = layerNorm(x, "crosstransformer.norm_in") + embedding2d(channels: c, height: fr, width: t1)
-    var xt =
-      layerNorm(xt, "crosstransformer.norm_in_t") + embedding1d(length: xt.dim(1), channels: c)
+    x = layerNorm(x, "crosstransformer.norm_in") + embedding2d
+    var xt = layerNorm(xt, "crosstransformer.norm_in_t") + embedding1d
     for i in 0..<transformerLayers {
       let l = "crosstransformer.layers.\(i)"
       let lt = "crosstransformer.layers_t.\(i)"
@@ -263,54 +339,37 @@ final class HTDemucsNetwork {
 
   // MARK: - Spectrogram
 
-  /// Reflect padding on the last axis, without repeating the edge, as `F.pad(mode="reflect")`.
-  private func reflectPad(_ x: MLXArray, _ left: Int, _ right: Int) -> MLXArray {
-    let n = x.dim(-1)
-    let indices =
-      (0..<left).map { Int32(left - $0) } + (0..<n).map { Int32($0) }
-      + (0..<right).map { Int32(n - 2 - $0) }
-    return x.take(MLXArray(indices), axis: -1)
-  }
-
-  /// `HTDemucs._spec`: (C, L) audio to a complex (C, nfft / 2, ⌈L / hop⌉) spectrogram, as
-  /// `torch.stft` with a periodic Hann window, `normalized=True` and `center=True`.
+  /// `HTDemucs._spec`: (C, segment) audio to a complex (C, nfft / 2, ⌈segment / hop⌉)
+  /// spectrogram, as `torch.stft` with a periodic Hann window, `normalized=True` and
+  /// `center=True`.
   private func spec(_ x: MLXArray) -> MLXArray {
-    let (nfft, hop) = (Self.nfft, Self.hop)
-    let length = x.dim(-1)
-    let le = (length + hop - 1) / hop
-    let pad = hop / 2 * 3
-    let xp = reflectPad(reflectPad(x, pad, pad + le * hop - length), nfft / 2, nfft / 2)
-    let frames = 1 + (xp.dim(-1) - nfft) / hop
-    let indices = MLXArray(
-      (0..<frames).flatMap { f in (0..<nfft).map { Int32(f * hop + $0) } }, [frames, nfft])
-    let z = rfft(xp.take(indices, axis: -1) * window, axis: -1) / Float(Double(nfft).squareRoot())
-    return z.transposed(0, 2, 1)[0..., 0..<(nfft / 2), 2..<(2 + le)]
+    let le = (segment + Self.hop - 1) / Self.hop
+    let padded = x.take(padIndices, axis: -1).take(centerIndices, axis: -1)
+    let framed = padded.take(frameIndices, axis: -1) * window
+    let z = rfft(framed, axis: -1) / Float(Double(Self.nfft).squareRoot())
+    return z.transposed(0, 2, 1)[0..., 0..<(Self.nfft / 2), 2..<(2 + le)]
   }
 
-  /// `HTDemucs._ispec`: complex (N, nfft / 2, frames) to (N, length) audio, as `torch.istft`
+  /// `HTDemucs._ispec`: complex (N, nfft / 2, frames) to (N, segment) audio, as `torch.istft`
   /// with `normalized=True` and `center=True`, then HTDemucs's crop.
-  private func ispec(_ z: MLXArray, length: Int) -> MLXArray {
+  private func ispec(_ z: MLXArray) -> MLXArray {
     let (nfft, hop) = (Self.nfft, Self.hop)
     let z = padded(z, widths: [0, [0, 1], [2, 2]]).transposed(0, 2, 1)  // (N, frames, bins)
     let n = z.dim(0)
     let frames = z.dim(1)
     let y = irfft(z, n: nfft, axis: -1) * Float(Double(nfft).squareRoot()) * window
     // Overlap-add with hop = nfft / 4: cut each frame into four hops and shift each one into
-    // place. The squared-window envelope is built the same way.
+    // place, then divide by the squared window overlap-added the same way.
     let k = nfft / hop
     let hops = y.reshaped(n, frames, k, hop)
-    let squared = (window * window).reshaped(k, hop)
     var sum = MLXArray.zeros([n, frames + k - 1, hop])
-    var envelope = MLXArray.zeros([frames + k - 1, hop])
     for j in 0..<k {
       sum = sum + padded(hops[0..., 0..., j], widths: [0, [j, k - 1 - j], 0])
-      envelope =
-        envelope + padded(broadcast(squared[j], to: [frames, hop]), widths: [[j, k - 1 - j], 0])
     }
-    let audio = (sum / envelope.reshaped(1, -1, hop)).reshaped(n, -1)
+    let audio = (sum / envelope).reshaped(n, -1)
     // `center=True` drops nfft / 2, then HTDemucs drops its own padding.
     let start = nfft / 2 + hop / 2 * 3
-    return audio[0..., start..<(start + length)]
+    return audio[0..., start..<(start + segment)]
   }
 
   // MARK: - Forward
@@ -350,7 +409,7 @@ final class HTDemucsNetwork {
     }
     // Frequency branch: channel s × 4 + c × 2 + (re, im), to a complex (S × 2, Fr, T).
     x = (x * std + mean)[0].reshaped(fq, t, sources * 2, 2).transposed(2, 0, 1, 3)
-    let frequencyAudio = ispec(x[.ellipsis, 0] + x[.ellipsis, 1].asImaginary(), length: segment)
+    let frequencyAudio = ispec(x[.ellipsis, 0] + x[.ellipsis, 1].asImaginary())
     // Time branch: channel s × 2 + c.
     let timeAudio = (xt[0] * stdT + meanT).T
     return (timeAudio + frequencyAudio).reshaped(sources, 2, segment)

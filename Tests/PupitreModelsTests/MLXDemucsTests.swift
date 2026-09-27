@@ -96,6 +96,35 @@ struct MLXDemucsTests {
     }
   }
 
+  /// A tensor this port does not read (here an encoder norm, as `norm_starts < depth` would
+  /// make) means a feature it would silently skip; a missing one would crash mid-song.
+  @Test func weightsThatAreNotExactlyThePortsAreRefused() throws {
+    try MLXRuntime.prepare()
+    let weights = try loadArrays(url: modelFolder.appending(path: "weights.safetensors"))
+    var extra = weights
+    extra["encoder.0.norm1.weight"] = MLXArray.ones([8])
+    #expect(throws: SeparationError.self) {
+      _ = try HTDemucsNetwork(weights: extra, segment: 22_050)
+    }
+    var missing = weights
+    missing["crosstransformer.layers.1.norm3.bias"] = nil
+    #expect(throws: SeparationError.self) {
+      _ = try HTDemucsNetwork(weights: missing, segment: 22_050)
+    }
+  }
+
+  @Test func aModelForAnotherSampleRateIsRefused() async throws {
+    let (weights, metadata) = try loadArraysAndMetadata(
+      url: modelFolder.appending(path: "weights.safetensors"))
+    var other = metadata
+    other["samplerate"] = "48000"
+    let folder = TempDir()
+    try save(arrays: weights, metadata: other, url: folder.url.appending(path: "w.safetensors"))
+    await #expect(throws: SeparationError.self) {
+      _ = try await MLXDemucsSeparator(weights: folder.url, entry: entry())
+    }
+  }
+
   @Test func aFolderWithoutWeightsIsRefused() async throws {
     let empty = TempDir()
     await #expect(throws: SeparationError.unexpectedModel("0 weight files in its folder")) {

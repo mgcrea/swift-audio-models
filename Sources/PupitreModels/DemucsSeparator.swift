@@ -12,11 +12,12 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
   private let segment: Int
   private let names: [String]
 
-  /// `computeUnits`: the Neural Engine gives identical output and loads slower. On macOS 27
-  /// the GPU gives wrong output whenever another process uses it
-  /// (docs/spikes/2026-09-25-htdemucs-coreml); `.cpuOnly` is exact.
+  /// `computeUnits` is the CPU alone by default. On macOS 27 the GPU gives wrong output
+  /// whenever another process uses it, with no error (docs/spikes/2026-09-25-htdemucs-coreml);
+  /// the Neural Engine gives the GPU's output and loads slower; the CPU is exact, at about 27 s
+  /// a song. On the GPU, MLXDemucsSeparator is the correct path.
   public init(
-    compiledModel: URL, entry: ModelEntry, computeUnits: MLComputeUnits = .cpuAndGPU
+    compiledModel: URL, entry: ModelEntry, computeUnits: MLComputeUnits = .cpuOnly
   ) async throws {
     let configuration = MLModelConfiguration()
     configuration.computeUnits = computeUnits
@@ -86,12 +87,15 @@ public final class DemucsSeparator: StemSeparator, @unchecked Sendable {
           source, strides: strides, stem: stem, channel: channel, count: count,
           weights: weights, into: destination, at: start)
       }
-    case .float16:
-      array.withUnsafeBufferPointer(ofType: Float16.self) { source in
-        DemucsChunking.accumulate(
-          source, strides: strides, stem: stem, channel: channel, count: count,
-          weights: weights, into: destination, at: start)
-      }
+    // Float16 does not exist on Intel Macs, which a universal Release build also compiles.
+    #if arch(arm64)
+      case .float16:
+        array.withUnsafeBufferPointer(ofType: Float16.self) { source in
+          DemucsChunking.accumulate(
+            source, strides: strides, stem: stem, channel: channel, count: count,
+            weights: weights, into: destination, at: start)
+        }
+    #endif
     default:
       throw SeparationError.unexpectedModel("output type \(array.dataType.rawValue)")
     }

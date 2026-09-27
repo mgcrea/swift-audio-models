@@ -58,9 +58,9 @@ public struct HuggingFaceSource: Hashable, Sendable {
   public let files: [ModelFile]
   public let format: ModelFormat
 
+  /// `format` is required: defaulting it would install an MLX model where no separator looks.
   public init(
-    repo: String, revision: String, packagePath: String, files: [ModelFile],
-    format: ModelFormat = .coreML
+    repo: String, revision: String, packagePath: String, files: [ModelFile], format: ModelFormat
   ) {
     self.repo = repo
     self.revision = revision

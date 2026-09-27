@@ -34,11 +34,6 @@ extension ModelEntry {
     Dejan Nikolic (MIT).
     """
 
-  static let demucsMLXAttribution = """
-    This product uses Hybrid Transformer Demucs by Meta Platforms, Inc., licensed under the \
-    MIT License. Source: https://github.com/facebookresearch/demucs.
-    """
-
   /// Our own export of the PyTorch weights for `HTDemucsNetwork` (docs/models/htdemucs-6s-mlx),
   /// published 2026-09-27 and checked against PyTorch on a real song: every stem above 100 dB.
   static let demucs6StemMLX = ModelEntry(
@@ -58,7 +53,9 @@ extension ModelEntry {
         ],
         format: .mlx)),
     license: .mit,
-    attribution: demucsMLXAttribution,
+    // The one Demucs credit, shared so About lists it once; its Core ML sentence is for the
+    // Core ML entries, registered alongside.
+    attribution: demucsAttribution,
     outputs: ["drums", "bass", "other", "vocals", "guitar", "piano"])
 
   /// Verified 2026-09-25: see docs/spikes/2026-09-25-htdemucs-coreml.
@@ -84,7 +81,8 @@ extension ModelEntry {
             path: "HTDemucs_CoreML.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
             bytes: 378_366_080,
             sha256: "3b7c1b77a48919f4fa8fe744bdf487f46d6c91e00cae09134c8287d4dfa92d6f"),
-        ])),
+        ],
+        format: .coreML)),
     license: .mit,
     attribution: demucsAttribution,
     outputs: ["vocals", "drums", "bass", "other"])
@@ -115,7 +113,8 @@ extension ModelEntry {
               "htdemucs-6s-fp32/HTDemucs6s_CoreML.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
             bytes: 305_536_832,
             sha256: "766643e413cbba517d3ab665bb1bf530fc2cdecc9019564ff660c3f6697c5d1e"),
-        ])),
+        ],
+        format: .coreML)),
     license: .mit,
     attribution: demucsAttribution,
     outputs: ["vocals", "drums", "bass", "other", "guitar", "piano"])

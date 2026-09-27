@@ -3,14 +3,20 @@ import Foundation
 import MLX
 
 /// Process-wide MLX set-up that the MLX separators depend on.
-enum MLXRuntime {
+public enum MLXRuntime {
   /// On GPUs with neural accelerators (M5 and later), MLX runs float32 matrix products and
   /// attention as TF32 unless MLX_ENABLE_TF32 is 0. That is about 1e-3 relative error, and it
   /// costs Demucs most of its accuracy: 23 dB against PyTorch instead of 86 dB (see
   /// docs/spikes/2026-09-27-htdemucs-mlx). MLX reads the variable once, at the process's
-  /// first matrix product, so it must be set before any MLX work. Every MLX entry point in
-  /// this package calls `prepare()` first.
+  /// first matrix product, so it must be set before any MLX work. The app calls `configure()`
+  /// at launch, while no other thread can be reading the environment; every MLX entry point
+  /// in this package calls `prepare()` too, which also checks the result.
   private static let disableTF32: Void = { setenv("MLX_ENABLE_TF32", "0", 1) }()
+
+  /// Sets MLX's process-wide options. Call it once, early in the app's launch.
+  public static func configure() {
+    _ = disableTF32
+  }
 
   /// Largest relative error a float32 product may show here. It is about 1e-6 at full
   /// precision and about 1e-3 as TF32.
@@ -19,7 +25,7 @@ enum MLXRuntime {
   /// Sets MLX up, then checks that the GPU computes float32 at full precision. Throws when it
   /// does not: something ran MLX before `prepare()`, or an MLX update renamed the switch.
   static func prepare() throws {
-    _ = disableTF32
+    configure()
     let error = matmulError()
     guard error < tolerance else { throw SeparationError.imprecise(error) }
   }

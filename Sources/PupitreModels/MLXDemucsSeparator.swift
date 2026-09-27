@@ -26,6 +26,7 @@ public final class MLXDemucsSeparator: StemSeparator, @unchecked Sendable {
     }
     let (weights, metadata) = try loadArraysAndMetadata(url: file)
     guard metadata["format"] == "pupitre-htdemucs-mlx", metadata["version"] == "1",
+      metadata["samplerate"] == String(Int(StereoAudio.sampleRate)),
       let segment = metadata["segment"].flatMap(Int.init),
       let sources = metadata["sources"]?.split(separator: ",").map(String.init)
     else { throw SeparationError.unexpectedModel("its weights are not in the expected format") }
