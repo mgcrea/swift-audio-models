@@ -90,32 +90,7 @@ struct DemucsChunkingTests {
     #expect(n.std > 0)
   }
 
-  /// The FP16 package returns Float16 with padded rows; this is that layout, by hand.
-  @Test func readsAPaddedFloat16Array() {
-    // shape (1, 2 stems, 2 channels, 5 samples), rows padded to 6
-    let strides = [24, 12, 6, 1]
-    var raw = [Float16](repeating: -99, count: 24)
-    for stem in 0..<2 {
-      for channel in 0..<2 {
-        for i in 0..<5 {
-          raw[stem * 12 + channel * 6 + i] = Float16(stem * 100 + channel * 10 + i)
-        }
-      }
-    }
-    var out = [Float](repeating: 0, count: 10)  // one stem: [channel 0 | channel 1]
-    raw.withUnsafeBufferPointer { source in
-      out.withUnsafeMutableBufferPointer { destination in
-        for channel in 0..<2 {
-          DemucsChunking.accumulate(
-            source, strides: strides, stem: 1, channel: channel, count: 5,
-            weights: [1, 1, 1, 1, 1], into: destination, at: channel * 5)
-        }
-      }
-    }
-    #expect(out == [100, 101, 102, 103, 104, 110, 111, 112, 113, 114])
-  }
-
-  /// The Float32 path goes through vDSP; it must add exactly what the scalar sum adds, over a
+  /// The model's output goes through vDSP; it must add exactly what the scalar sum adds, over a
   /// layout whose samples are not contiguous and into a destination that already holds data.
   @Test func accumulatesFloat32LikeTheScalarSum() {
     // shape (1, 2 stems, 2 channels, 7 samples), samples interleaved two apart

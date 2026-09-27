@@ -65,6 +65,22 @@ struct ModelStoreTests {
     #expect(s().installedURL(for: .separate) == current)
   }
 
+  /// A model an update dropped from the registry leaves nothing behind, and a stored choice
+  /// of it falls back to the step's default.
+  @Test func launchDeletesModelsTheRegistryNoLongerLists() throws {
+    let dropped = locations.installed(for: "dropped", revision: String(repeating: "e", count: 40))
+    try FileManager.default.createDirectory(at: dropped, withIntermediateDirectories: true)
+    let kept = try fakeInstalled(a)
+    let stray = locations.root.appending(path: "notes.txt")
+    try Data("keep".utf8).write(to: stray)
+    defaults.set("dropped", forKey: ModelStore.activeKey(.separate))
+    let s = store()
+    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "dropped").path()))
+    #expect(FileManager.default.fileExists(atPath: kept.path()))
+    #expect(FileManager.default.fileExists(atPath: stray.path()))
+    #expect(s.activeID(for: .separate) == "a")
+  }
+
   /// Review Focus 3: the app quit mid-download.
   @Test func launchSweepsAnAbandonedDownload() throws {
     let staging = locations.staging(for: "a")
@@ -256,7 +272,9 @@ struct ModelStoreTests {
   }
 
   @Test func aBundledModelIsReadyWhenItsResourceExists() throws {
-    let bundleDir = temp.url.appending(path: "Bundle", directoryHint: .isDirectory)
+    // Outside the models folder, which the store sweeps of anything it doesn't list.
+    let app = TempDir()
+    let bundleDir = app.url.appending(path: "Bundle", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(
       at: bundleDir.appending(path: "Tiny.mlmodelc"), withIntermediateDirectories: true)
     let bundled = ModelEntry(

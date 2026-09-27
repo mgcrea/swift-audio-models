@@ -1,28 +1,22 @@
 """Generates the live test's fixture: a synthetic 12 s stereo clip and the stems PyTorch's
-HTDemucs produces for it with exactly the chunking DemucsSeparator uses (10 s segments, 25%
-overlap, triangular weights, normalised by the mono mix). Synthetic so no recording's
-copyright is committed; the test compares Swift against PyTorch, so the content only has to
-exercise every stem.
+htdemucs_6s produces for it with exactly the chunking DemucsChunking implements (7.8 s
+segments, 25% overlap, triangular weights, normalised by the mono mix with the population
+standard deviation, as vDSP_normalize computes it). Synthetic so no recording's copyright is
+committed; the test compares Swift against PyTorch, so the content only has to be music-like.
 
 Run from the repo root:
-  uv run --python 3.11 --with 'torch<2.9' --with 'torchaudio<2.9' --with demucs \
-    --with soundfile --with numpy \
-    python apps/apple/Packages/PupitreModels/Scripts/make_live_fixture.py
+  uv run --python 3.12 --with 'torch==2.8.0' --with 'demucs==4.1.0' --with soundfile \
+    --with 'numpy<2.5' python apps/apple/Packages/PupitreModels/Scripts/make_live_fixture.py
 """
-import sys
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 import torch
-
-ROOT = Path(__file__).resolve().parents[5]
-sys.path.insert(0, str(ROOT / "docs/spikes/2026-09-25-htdemucs-coreml"))
-import convert  # noqa: E402  (RealValuedHTDemucs: the wrapper the Core ML package was made from)
-from demucs.pretrained import get_model  # noqa: E402
+from demucs.pretrained import get_model
 
 OUT = Path(__file__).resolve().parents[1] / "Tests/PupitreModelsTests/Fixtures/live"
-SR, SECONDS, SEG = 44_100, 12, 441_000
+SR, SECONDS, SEG = 44_100, 12, 343_980
 
 rng = np.random.default_rng(1234)
 t = np.arange(SR * SECONDS) / SR
@@ -46,25 +40,22 @@ sf.write(OUT / "clip.wav", mix.T, SR, subtype="FLOAT")
 torch.set_grad_enabled(False)
 x = torch.from_numpy(mix)
 mono = x.mean(0)
-mean, std = mono.mean(), mono.std()
+mean, std = mono.mean(), mono.std(unbiased=False)
 x = (x - mean) / std
-model = get_model("htdemucs").models[0].eval()
-model.use_train_segment = False
-wrapper = convert.RealValuedHTDemucs(model, SEG).eval()
+model = get_model("htdemucs_6s").models[0].eval()
 stride = int(0.75 * SEG)
 w = torch.cat([torch.arange(1, SEG // 2 + 1), torch.arange(SEG - SEG // 2, 0, -1)]).float()
 w /= w.max()
 T = x.shape[1]
-acc = torch.zeros(4, 2, T)
+acc = torch.zeros(len(model.sources), 2, T)
 wsum = torch.zeros(T)
 for off in range(0, T, stride):
     n = min(SEG, T - off)
     chunk = torch.zeros(1, 2, SEG)
     chunk[0, :, :n] = x[:, off:off + n]
-    out = wrapper(chunk)[0]
-    acc[..., off:off + n] += out[..., :n] * w[:n]
+    acc[..., off:off + n] += model(chunk)[0][..., :n] * w[:n]
     wsum[off:off + n] += w[:n]
 stems = acc / wsum * std + mean
-for name, stem in zip(["vocals", "drums", "bass", "other"], stems):
+for name, stem in zip(model.sources, stems):
     sf.write(OUT / f"{name}.wav", stem.numpy().T, SR, subtype="FLOAT")
 print("wrote", sorted(p.name for p in OUT.iterdir()))

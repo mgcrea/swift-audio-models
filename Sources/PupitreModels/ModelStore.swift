@@ -55,6 +55,7 @@ public final class ModelStore {
     for step in PipelineStep.allCases {
       chosen[step] = defaults.string(forKey: Self.activeKey(step))
     }
+    Self.removeUnlistedModels(in: installer.locations, keeping: registry)
     for entry in registry where entry.huggingFace != nil {
       try? FileManager.default.removeItem(at: installer.locations.staging(for: entry.id))
       let state = diskState(of: entry)
@@ -63,6 +64,25 @@ public final class ModelStore {
       case .ready(let url), .outdated(let url): installed[entry.id] = url
       default: break
       }
+    }
+  }
+
+  /// Deletes the folder of every model the registry no longer lists: a model dropped in an
+  /// update would otherwise keep its hundreds of megabytes on disk with nothing to remove it
+  /// from. A stored choice of such a model falls back like any unusable one.
+  private static func removeUnlistedModels(
+    in locations: ModelLocations, keeping registry: [ModelEntry]
+  ) {
+    let listed = Set(registry.filter { $0.huggingFace != nil }.map(\.id))
+    let files = FileManager.default
+    let children =
+      (try? files.contentsOfDirectory(
+        at: locations.root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+    for child in children where !listed.contains(child.lastPathComponent) {
+      guard (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+        continue
+      }
+      try? files.removeItem(at: child)
     }
   }
 

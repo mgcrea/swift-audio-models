@@ -148,7 +148,7 @@ enum DemucsChunking {
 
   /// Adds `count` samples of one stem and channel from a model output laid out as
   /// (batch, stem, channel, sample) with any `strides`, times `weights`, into `destination`
-  /// starting at `start`. Float32, what the shipped packages return, goes through vDSP.
+  /// starting at `start`, through vDSP.
   static func accumulate(
     _ source: UnsafeBufferPointer<Float>, strides: [Int], stem: Int, channel: Int, count: Int,
     weights: [Float], into destination: UnsafeMutableBufferPointer<Float>, at start: Int
@@ -158,17 +158,5 @@ enum DemucsChunking {
     vDSP_vma(
       source.baseAddress! + base, vDSP_Stride(strides[3]), weights, 1, target, 1, target, 1,
       vDSP_Length(count))
-  }
-
-  /// The same for any other element type (the FP16 package's Float16), one sample at a time.
-  static func accumulate<T: BinaryFloatingPoint>(
-    _ source: UnsafeBufferPointer<T>, strides: [Int], stem: Int, channel: Int, count: Int,
-    weights: [Float], into destination: UnsafeMutableBufferPointer<Float>, at start: Int
-  ) {
-    let base = stem * strides[1] + channel * strides[2]
-    let step = strides[3]
-    for i in 0..<count {
-      destination[start + i] += Float(source[base + i * step]) * weights[i]
-    }
   }
 }

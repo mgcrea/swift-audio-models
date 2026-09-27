@@ -55,11 +55,12 @@ public enum SeparationError: Error, Equatable, LocalizedError {
   }
 }
 
-/// Loads the separator that runs `entry`, installed at `url`: a compiled Core ML model or a
-/// folder of MLX weights, as the entry's format says.
+/// Loads the separator that runs `entry`, installed at `url`. Separation runs through MLX
+/// only: Core ML's GPU path gives wrong stems on macOS 27 whenever another process uses the
+/// GPU, and its CPU path is six times slower (docs/spikes/2026-09-25-htdemucs-coreml).
 public func loadSeparator(for entry: ModelEntry, at url: URL) async throws -> any StemSeparator {
-  switch entry.huggingFace?.format ?? .coreML {
-  case .coreML: try await DemucsSeparator(compiledModel: url, entry: entry)
-  case .mlx: try await MLXDemucsSeparator(weights: url, entry: entry)
+  guard entry.huggingFace?.format == .mlx else {
+    throw SeparationError.unexpectedModel("separation models run through MLX only")
   }
+  return try await MLXDemucsSeparator(weights: url, entry: entry)
 }
