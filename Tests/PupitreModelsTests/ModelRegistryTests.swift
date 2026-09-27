@@ -74,6 +74,13 @@ struct ModelRegistryTests {
         + "ebd983f5636006a71e0fb4e2489f7114ed251870/htdemucs-6s-mlx/htdemucs_6s.safetensors")
   }
 
+  /// The Models pane names who made each model beside its licence.
+  @Test func everyEntryNamesItsAuthor() {
+    for entry in ModelRegistry.all {
+      #expect(!(entry.author ?? "").isEmpty, "\(entry.id) has no author")
+    }
+  }
+
   @Test func everyStepIsListed() {
     for step in PipelineStep.allCases {
       #expect(!ModelRegistry.entries(for: step).isEmpty, "\(step) has no entries")

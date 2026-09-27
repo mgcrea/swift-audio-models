@@ -88,6 +88,8 @@ public struct ModelEntry: Identifiable, Hashable, Sendable {
   public let step: PipelineStep
   public let displayName: String
   public let summary: String
+  /// Who made the model (the lab or company, not who converted it), shown beside its licence.
+  public let author: String?
   public let source: Source
   public let license: License
   /// Text a licence obliges the app to show, for the About pane.
@@ -96,13 +98,15 @@ public struct ModelEntry: Identifiable, Hashable, Sendable {
   public let outputs: [String]
 
   public init(
-    id: String, step: PipelineStep, displayName: String, summary: String, source: Source,
-    license: License, attribution: String? = nil, outputs: [String] = []
+    id: String, step: PipelineStep, displayName: String, summary: String,
+    author: String? = nil, source: Source, license: License, attribution: String? = nil,
+    outputs: [String] = []
   ) {
     self.id = id
     self.step = step
     self.displayName = displayName
     self.summary = summary
+    self.author = author
     self.source = source
     self.license = license
     self.attribution = attribution

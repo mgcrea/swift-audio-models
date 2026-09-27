@@ -39,6 +39,7 @@ extension ModelEntry {
     step: .separate,
     displayName: "Demucs, 6 stems",
     summary: "Splits a song into vocals, drums, bass, guitar, piano and everything else.",
+    author: "Meta",
     source: .huggingFace(
       HuggingFaceSource(
         repo: "mgcrea/pupitre-models",
@@ -56,13 +57,16 @@ extension ModelEntry {
 
   static let beatThis = ModelEntry(
     id: "beat-this", step: .beats, displayName: "Beat This!",
-    summary: "Finds beats and bar lines.", source: .planned, license: .mit)
+    summary: "Finds beats and bar lines.", author: "JKU Linz", source: .planned,
+    license: .mit)
 
   static let basicPitch = ModelEntry(
     id: "basic-pitch", step: .notes, displayName: "Basic Pitch",
-    summary: "Turns an instrument's audio into notes.", source: .planned, license: .apache2)
+    summary: "Turns an instrument's audio into notes.", author: "Spotify", source: .planned,
+    license: .apache2)
 
   static let btc = ModelEntry(
     id: "btc", step: .chords, displayName: "BTC",
-    summary: "Names the chords, including sevenths.", source: .planned, license: .mit)
+    summary: "Names the chords, including sevenths.", author: "Seoul National University",
+    source: .planned, license: .mit)
 }
