@@ -69,17 +69,28 @@ enum Fixture {
   }
 }
 
-/// Serves bytes by URL path suffix. Behaviour per suffix: normal data, an error, or hanging
-/// until cancelled.
+/// Serves bytes by URL path suffix. Behaviour per suffix: normal data, an error, hanging
+/// until cancelled, or hanging until cancelled and then taking its time to stop, as a
+/// download in the middle of a write does.
 final class FakeFetcher: FileFetcher, @unchecked Sendable {
   enum Response {
     case data(Data)
     case error(any Error)
     case hang
+    case slowToCancel(Duration)
   }
   private let lock = NSLock()
   private var responses: [String: Response]
-  private(set) var requested: [URL] = []
+  private var requests: [URL] = []
+  private var temporaries: [URL] = []
+  private var events: [String] = []
+
+  var requested: [URL] { lock.withLock { requests } }
+  /// Every temporary file handed to the installer, which owns it from then on.
+  var served: [URL] { lock.withLock { temporaries } }
+  /// "fetch <last path component>" per request, and "unwound" when a slow-to-cancel fetch
+  /// finally throws, in the order they happened.
+  var log: [String] { lock.withLock { events } }
 
   init(_ responses: [String: Response]) { self.responses = responses }
 
@@ -97,7 +108,8 @@ final class FakeFetcher: FileFetcher, @unchecked Sendable {
 
   func fetch(_ url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws -> URL {
     let response = lock.withLock {
-      requested.append(url)
+      requests.append(url)
+      events.append("fetch \(url.lastPathComponent)")
       return responses.first { url.path().hasSuffix($0.key) }?.value
     }
     switch response {
@@ -105,6 +117,7 @@ final class FakeFetcher: FileFetcher, @unchecked Sendable {
       progress(Int64(data.count / 2))
       let out = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
       try data.write(to: out)
+      lock.withLock { temporaries.append(out) }
       progress(Int64(data.count))
       return out
     case .error(let error)?:
@@ -114,6 +127,13 @@ final class FakeFetcher: FileFetcher, @unchecked Sendable {
         try Task.checkCancellation()
         try await Task.sleep(for: .milliseconds(5))
       }
+    case .slowToCancel(let delay)?:
+      while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+      // Not `Task.sleep`, which returns at once in a cancelled task.
+      let deadline = ContinuousClock.now + delay
+      while ContinuousClock.now < deadline { await Task.yield() }
+      lock.withLock { events.append("unwound") }
+      throw CancellationError()
     case nil:
       throw HTTPStatusError(status: 404)
     }

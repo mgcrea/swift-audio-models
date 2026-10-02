@@ -59,10 +59,10 @@ public final class MLXDemucsSeparator: StemSeparator, @unchecked Sendable {
       // (stem, channel, sample), contiguous: strides as DemucsChunking.accumulate reads them,
       // with a leading batch of one.
       let strides = [output.count, 2 * segment, segment, 1]
-      return { stem, channel, count, weights, destination, start in
+      return { stem, channel, from, count, weights, destination, start in
         output.withUnsafeBufferPointer { source in
           DemucsChunking.accumulate(
-            source, strides: strides, stem: stem, channel: channel, count: count,
+            source, strides: strides, stem: stem, channel: channel, from: from, count: count,
             weights: weights, into: destination, at: start)
         }
       }

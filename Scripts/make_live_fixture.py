@@ -1,8 +1,11 @@
 """Generates the live test's fixture: a synthetic 12 s stereo clip and the stems PyTorch's
-htdemucs_6s produces for it with exactly the chunking DemucsChunking implements (7.8 s
-segments, 25% overlap, triangular weights, normalised by the mono mix with the population
-standard deviation, as vDSP_normalize computes it). Synthetic so no recording's copyright is
-committed; the test compares Swift against PyTorch, so the content only has to be music-like.
+htdemucs_6s produces for it through demucs' own `apply_model` (7.8 s segments, 25% overlap,
+triangular weights, the last chunk centred in its window, no random shifts), normalised by
+the mono mix with the population standard deviation, as vDSP_normalize computes it.
+DemucsChunking reimplements apply_model, so the reference has to come from demucs itself: a
+loop copied from the Swift would agree with the Swift whatever the Swift gets wrong.
+Synthetic so no recording's copyright is committed; the test compares Swift against PyTorch,
+so the content only has to be music-like.
 
 Run from the repo root:
   uv run --python 3.12 --with 'torch==2.8.0' --with 'demucs==4.1.0' --with soundfile \
@@ -13,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
+from demucs.apply import apply_model
 from demucs.pretrained import get_model
 
 OUT = Path(__file__).resolve().parents[1] / "Tests/PupitreModelsTests/Fixtures/live"
@@ -43,19 +47,9 @@ mono = x.mean(0)
 mean, std = mono.mean(), mono.std(unbiased=False)
 x = (x - mean) / std
 model = get_model("htdemucs_6s").models[0].eval()
-stride = int(0.75 * SEG)
-w = torch.cat([torch.arange(1, SEG // 2 + 1), torch.arange(SEG - SEG // 2, 0, -1)]).float()
-w /= w.max()
-T = x.shape[1]
-acc = torch.zeros(len(model.sources), 2, T)
-wsum = torch.zeros(T)
-for off in range(0, T, stride):
-    n = min(SEG, T - off)
-    chunk = torch.zeros(1, 2, SEG)
-    chunk[0, :, :n] = x[:, off:off + n]
-    acc[..., off:off + n] += model(chunk)[0][..., :n] * w[:n]
-    wsum[off:off + n] += w[:n]
-stems = acc / wsum * std + mean
+assert int(model.segment * SR) == SEG, model.segment
+# shifts=0: demucs' default of one shift offsets the clip by a random amount on every run.
+stems = apply_model(model, x[None], shifts=0, split=True, overlap=0.25)[0] * std + mean
 for name, stem in zip(model.sources, stems):
     sf.write(OUT / f"{name}.wav", stem.numpy().T, SR, subtype="FLOAT")
 print("wrote", sorted(p.name for p in OUT.iterdir()))

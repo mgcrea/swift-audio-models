@@ -7,8 +7,11 @@ its weights exported exactly as the published model's are, and what PyTorch comp
 - `reference.safetensors`:
   - `chunk` (2, 22050) and `chunk_out` (2, 2, 22050): one normalised segment through the
     network;
-  - `clip` (2, 52920) and `clip_out` (2, 2, 52920): 1.2 s through the whole-song chunking
-    DemucsChunking implements (four chunks, the last zero-padded).
+  - `clip` (2, 52920) and `clip_out` (2, 2, 52920): 1.2 s through demucs' own
+    `apply_model` (split, 25% overlap, no shifts), which DemucsChunking reimplements: four
+    chunks, the last two running past the end and so centred in their windows. Calling
+    demucs rather than a loop written here is the point: a loop copied from the Swift agrees
+    with the Swift whatever the Swift gets wrong.
 
 The layer scales, norms and biases are randomised well away from their initial values, so
 every branch (DConv, attention, feed-forward) contributes to the output. With its initial
@@ -25,6 +28,7 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 import torch
+from demucs.apply import apply_model
 from demucs.htdemucs import HTDemucs
 
 ROOT = Path(__file__).resolve().parents[5]
@@ -60,25 +64,19 @@ torch.set_grad_enabled(False)
 chunk = (clip[:, :segment] - clip.mean()) / clip.std()
 chunk_out = model(torch.from_numpy(chunk)[None])[0].numpy()
 
-# The whole clip through DemucsChunking's loop: normalised by the mono mix (population
-# standard deviation, as vDSP_normalize computes it), 25% overlap, triangular weights.
+# The whole clip as `demucs.separate --shifts 0` runs it: normalised by the mono mix, then
+# demucs' own chunking. The standard deviation is the population one, as vDSP_normalize
+# computes it, where demucs takes N - 1: the normalisation is the caller's (apply_model never
+# sees it), and matching the Swift's keeps this fixture about the chunking and the network.
+# shifts=0 because demucs' default of one shift offsets the clip by a random amount on every
+# run.
 x = torch.from_numpy(clip)
 mono = x.mean(0)
 mean, std = mono.mean(), mono.std(unbiased=False)
 x = (x - mean) / std
-stride = int(0.75 * segment)
-w = torch.cat([torch.arange(1, segment // 2 + 1), torch.arange(segment - segment // 2, 0, -1)])
-w = w.float() / w.max()
 total = x.shape[1]
-acc = torch.zeros(2, 2, total)
-wsum = torch.zeros(total)
-for off in range(0, total, stride):
-    n = min(segment, total - off)
-    c = torch.zeros(1, 2, segment)
-    c[0, :, :n] = x[:, off:off + n]
-    acc[..., off:off + n] += model(c)[0][..., :n] * w[:n]
-    wsum[off:off + n] += w[:n]
-clip_out = (acc / wsum * std + mean).numpy()
+clip_out = (apply_model(model, x[None], shifts=0, split=True, overlap=0.25)[0] * std
+            + mean).numpy()
 
 (OUT / "model").mkdir(parents=True, exist_ok=True)
 arrays, metadata = export.convert(model, "tiny")

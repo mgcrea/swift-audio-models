@@ -30,7 +30,16 @@ public final class ModelStore {
   private var errors: [String: String] = [:]
   /// The user's choice per step, mirrored from defaults so SwiftUI observes it.
   private var chosen: [PipelineStep: String] = [:]
+  /// The run the user can see and cancel, per id. Cleared the moment it is cancelled or
+  /// uninstalled, not when it ends: a cancelled run keeps going until its next cancellation
+  /// check, and while it was still listed here, Download after Cancel handed back the dying
+  /// run and so did nothing.
   @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+  /// A cancelled run that has not finished unwinding, with its generation, so the next
+  /// install of the same id waits for it rather than racing it. Removed by the run itself
+  /// when it ends.
+  @ObservationIgnored private var unwinding: [String: (generation: Int, task: Task<Void, Never>)] =
+    [:]
   /// Bumped every time an id starts a new install or is uninstalled, so a cancelled
   /// install's progress and result are recognisably stale once superseded: `tasks[id]`
   /// alone only says "something is running for this id", not "this is the run that is
@@ -57,7 +66,9 @@ public final class ModelStore {
     }
     Self.removeUnlistedModels(in: installer.locations, keeping: registry)
     for entry in registry where entry.huggingFace != nil {
-      try? FileManager.default.removeItem(at: installer.locations.staging(for: entry.id))
+      for staging in installer.locations.stagingFolders(for: entry.id) {
+        try? FileManager.default.removeItem(at: staging)
+      }
       let state = diskState(of: entry)
       states[entry.id] = state
       switch state {
@@ -164,7 +175,7 @@ public final class ModelStore {
   @discardableResult
   public func install(_ entry: ModelEntry) -> Task<Void, Never> {
     if let running = tasks[entry.id] { return running }
-    guard entry.huggingFace != nil else { return Task {} }
+    guard let source = entry.huggingFace else { return Task {} }
     if case .ready? = state(of: entry) { return Task {} }
     let id = entry.id
     let step = entry.step
@@ -174,30 +185,63 @@ public final class ModelStore {
     generations[id] = generation
     errors[id] = nil
     states[id] = .downloading(received: 0, total: entry.totalBytes)
+    // A cancelled run of this model may still be unwinding. Waiting for it, rather than
+    // starting alongside it, means two runs never write the same model's folder at once, and
+    // it is seldom long: the time the old run takes to reach its next cancellation check.
+    let previous = unwinding[id]?.task
+    let target = locations.installed(for: id, source: source)
     let task = Task { [weak self] in
+      await previous?.value
       let result: Result<URL, any Error>
       do {
-        let url = try await installer.install(entry) { [weak self] update in
-          Task { @MainActor in self?.apply(update, to: id, generation: generation) }
+        try Task.checkCancellation()
+        // The cancel can lose the race: the run it was meant to stop may have finished
+        // installing this very revision while it unwound, and that is not worth downloading
+        // again.
+        if FileManager.default.fileExists(atPath: target.path()) {
+          result = .success(target)
+        } else {
+          let url = try await installer.install(entry) { [weak self] update in
+            Task { @MainActor in self?.apply(update, to: id, generation: generation) }
+          }
+          result = .success(url)
         }
-        result = .success(url)
       } catch {
         result = .failure(error)
       }
       self?.finish(entry, result: result, activate: !hadActive, generation: generation)
+      self?.unwound(id, generation: generation)
     }
     tasks[id] = task
     return task
   }
 
+  /// Stops the download and shows the model as it was at once, rather than when the run gets
+  /// round to stopping. The run is no longer the one `install` hands back, so Download right
+  /// after Cancel starts afresh (once the cancelled run has unwound) instead of returning a
+  /// run that is about to end.
   public func cancel(_ entry: ModelEntry) {
-    tasks[entry.id]?.cancel()
+    guard abandon(entry.id) else { return }
+    states[entry.id] = restingState(of: entry)
+  }
+
+  /// Cancels the visible run of `id` and parks it in `unwinding` for the next install to wait
+  /// on. False when nothing was running.
+  @discardableResult
+  private func abandon(_ id: String) -> Bool {
+    guard let running = tasks.removeValue(forKey: id) else { return false }
+    running.cancel()
+    unwinding[id] = (generations[id] ?? 0, running)
+    return true
+  }
+
+  private func unwound(_ id: String, generation: Int) {
+    if unwinding[id]?.generation == generation { unwinding[id] = nil }
   }
 
   public func uninstall(_ entry: ModelEntry) {
     guard entry.huggingFace != nil else { return }
-    tasks[entry.id]?.cancel()
-    tasks[entry.id] = nil
+    abandon(entry.id)
     // Invalidate any run still unwinding after cancellation, so its late progress or
     // result (which can arrive after a *new* install has already started) is ignored
     // instead of clobbering the reinstall.
@@ -209,7 +253,8 @@ public final class ModelStore {
   }
 
   private func apply(_ update: InstallProgress, to id: String, generation: Int) {
-    guard generations[id] == generation else { return }  // superseded: a stale update
+    // Superseded, or cancelled and so no longer shown as downloading: a stale update.
+    guard generations[id] == generation, tasks[id] != nil else { return }
     switch update {
     case .downloading(let received, let total):
       states[id] = .downloading(received: received, total: total)

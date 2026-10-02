@@ -8,10 +8,12 @@ struct ModelInstallerTests {
   let temp = TempDir()
   var locations: ModelLocations { ModelLocations(root: temp.url) }
 
-  private func installer(_ fetcher: FakeFetcher, _ compiler: FakeCompiler = FakeCompiler())
-    -> ModelInstaller
-  {
-    ModelInstaller(locations: locations, fetcher: fetcher, compiler: compiler)
+  private func installer(
+    _ fetcher: FakeFetcher, _ compiler: FakeCompiler = FakeCompiler(),
+    freeSpace: Int64? = nil
+  ) -> ModelInstaller {
+    ModelInstaller(
+      locations: locations, fetcher: fetcher, compiler: compiler, freeSpace: { _ in freeSpace })
   }
 
   private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path()) }
@@ -25,7 +27,7 @@ struct ModelInstallerTests {
     let source = try #require(entry.huggingFace)
     #expect(url == locations.installed(for: "fake", revision: source.revision))
     #expect(exists(url.appending(path: "marker")))
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
     let package = try #require(compiler.compiledPackages.first)
     #expect(package.lastPathComponent == "Fake.mlpackage")
     #expect(updates.all.last == .compiling)
@@ -44,7 +46,7 @@ struct ModelInstallerTests {
     #expect(try Data(contentsOf: url.appending(path: "weights.safetensors")) == Fixture.weights)
     #expect(compiler.compiledPackages.isEmpty)
     #expect(!updates.all.contains(.compiling))
-    #expect(!exists(locations.staging(for: "fake-mlx")))
+    #expect(locations.stagingFolders(for: "fake-mlx").isEmpty)
   }
 
   @Test func aWrongSizeFailsNamingTheFile() async {
@@ -55,7 +57,7 @@ struct ModelInstallerTests {
     ) {
       try await installer(fetcher).install(Fixture.entry()) { _ in }
     }
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
   }
 
   @Test func aWrongHashOfTheRightSizeFails() async {
@@ -64,7 +66,7 @@ struct ModelInstallerTests {
     await #expect(throws: ModelInstallError.self) {
       try await installer(.serving(weights: tampered)).install(Fixture.entry()) { _ in }
     }
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
   }
 
   /// Review Focus 1: a pinned commit that no longer exists answers 404.
@@ -98,7 +100,7 @@ struct ModelInstallerTests {
     await #expect(throws: ModelInstallError.diskFull) {
       try await installer(fetcher).install(Fixture.entry()) { _ in }
     }
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
   }
 
   /// `URLSessionFetcher` reports a full disk as a `URLError` whose real cause is nested under
@@ -112,7 +114,7 @@ struct ModelInstallerTests {
     await #expect(throws: ModelInstallError.diskFull) {
       try await installer(fetcher).install(Fixture.entry()) { _ in }
     }
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
   }
 
   @Test func cancellingLeavesNoStaging() async {
@@ -122,7 +124,80 @@ struct ModelInstallerTests {
     try? await Task.sleep(for: .milliseconds(50))
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
+  }
+
+  /// Two runs of one model each stage in a folder of their own, so the first one's cleanup
+  /// cannot delete what the second has downloaded: what an uninstall followed at once by a
+  /// reinstall used to do, both runs sharing `staging`.
+  @Test func eachRunStagesInAFolderOfItsOwn() async throws {
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("weight.bin", .hang)
+    let installer = installer(fetcher)
+    let first = Task { try await installer.install(Fixture.entry()) { _ in } }
+    let second = Task { try await installer.install(Fixture.entry()) { _ in } }
+    while fetcher.requested.count < 6 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(locations.stagingFolders(for: "fake").count == 2)
+    first.cancel()
+    await #expect(throws: CancellationError.self) { try await first.value }
+    let left = locations.stagingFolders(for: "fake")
+    #expect(left.count == 1)
+    // The second run's downloads are still there.
+    let survivor = try #require(left.first)
+    #expect(exists(survivor.appending(path: "Fake.mlpackage/Manifest.json")))
+    second.cancel()
+    await #expect(throws: CancellationError.self) { try await second.value }
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
+  }
+
+  /// A downloaded file that cannot be moved into staging is deleted, not left in the
+  /// temporary folder. Here the second file's folder is the first file, already a file.
+  @Test func aFileThatCannotBeMovedIntoStagingIsDeleted() async throws {
+    let weights = Fixture.weights
+    let file = ModelFile(
+      path: "Pkg/weight.bin", bytes: Int64(weights.count), sha256: sha256Hex(weights))
+    let clash = ModelFile(
+      path: "Pkg/weight.bin/weight.bin", bytes: Int64(weights.count), sha256: sha256Hex(weights))
+    let entry = ModelEntry(
+      id: "clash", step: .separate, displayName: "clash", summary: "",
+      source: .huggingFace(
+        HuggingFaceSource(
+          repo: "test/clash", revision: String(repeating: "a", count: 40), packagePath: "Pkg",
+          files: [file, clash], format: .mlx)),
+      license: .mit)
+    let fetcher = FakeFetcher.serving()
+    await #expect(throws: (any Error).self) {
+      try await installer(fetcher).install(entry) { _ in }
+    }
+    #expect(fetcher.served.count == 2)
+    #expect(fetcher.served.allSatisfy { !exists($0) })
+    #expect(locations.stagingFolders(for: "clash").isEmpty)
+  }
+
+  /// A model that cannot fit is refused before anything is downloaded, saying how much it
+  /// needs. Core ML counts twice: the compiled model sits beside the package until it is
+  /// moved into place.
+  @Test func notEnoughSpaceIsRefusedBeforeDownloading() async {
+    let fetcher = FakeFetcher.serving()
+    let entry = Fixture.entry()
+    let needed = 2 * entry.totalBytes
+    await #expect(throws: ModelInstallError.notEnoughSpace(needed: needed, available: needed - 1)) {
+      try await installer(fetcher, freeSpace: needed - 1).install(entry) { _ in }
+    }
+    #expect(fetcher.requested.isEmpty)
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
+    let message = ModelInstallError.notEnoughSpace(needed: 400_000_000, available: 1_000_000)
+      .localizedDescription
+    #expect(message.contains("400 MB") && message.contains("1 MB"), "\(message)")
+
+    let mlx = Fixture.mlxEntry()
+    _ = try? await installer(.serving(), freeSpace: mlx.totalBytes).install(mlx) { _ in }
+    #expect(exists(locations.installed(for: mlx.id, source: mlx.huggingFace!)))
+  }
+
+  @Test func theVolumeReportsItsFreeSpace() throws {
+    let free = try #require(ModelInstaller.availableCapacity(at: temp.url))
+    #expect(free > 0)
   }
 
   @Test func aCompileFailureIsReported() async {
@@ -135,7 +210,7 @@ struct ModelInstallerTests {
       Issue.record("expected compileFailed, got \(String(describing: error))")
       return
     }
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
   }
 
   /// Cancelling while the model is being prepared must not install it.
@@ -148,7 +223,7 @@ struct ModelInstallerTests {
     }
     let revision = entry.huggingFace!.revision
     #expect(!exists(locations.installed(for: "fake", revision: revision)))
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
   }
 
   @Test func aCompilerCancellationIsACancellation() async {
@@ -157,7 +232,7 @@ struct ModelInstallerTests {
     await #expect(throws: CancellationError.self) {
       try await installer(.serving(), compiler).install(Fixture.entry()) { _ in }
     }
-    #expect(!exists(locations.staging(for: "fake")))
+    #expect(locations.stagingFolders(for: "fake").isEmpty)
   }
 
   /// Models are re-downloadable, so they stay out of the user's backups.

@@ -13,6 +13,8 @@ public enum ModelInstallError: Error, Equatable, LocalizedError {
   /// pinned revision. Names the file and the repository, which is where the fix starts.
   case fileMismatch(path: String, repo: String)
   case diskFull
+  /// Refused before the first byte: the volume has less free space than the install needs.
+  case notEnoughSpace(needed: Int64, available: Int64)
   case compileFailed(String)
 
   public var errorDescription: String? {
@@ -26,28 +28,63 @@ public enum ModelInstallError: Error, Equatable, LocalizedError {
         + "try again, or update Pupitre."
     case .diskFull:
       "There isn't enough disk space. Free up some space and try again."
+    case .notEnoughSpace(let needed, let available):
+      "This model needs \(Self.bytes(needed)) of free disk space, and "
+        + "\(Self.bytes(available)) is free. Free up some space and try again."
     case .compileFailed(let detail):
       "The model downloaded but couldn't be prepared: \(detail)."
     }
   }
+
+  private static func bytes(_ count: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+  }
 }
 
-/// Downloads a model's files one by one into its staging folder, checks each against the
-/// registry, compiles a Core ML package (MLX weights need nothing) and moves the result into
-/// place. Anything that stops it (an error or cancellation) deletes the staging folder, so a
-/// model is either fully installed or not there at all.
+/// Downloads a model's files one by one into a staging folder of its own, checks each against
+/// the registry, compiles a Core ML package (MLX weights need nothing) and moves the result
+/// into place. Anything that stops it (an error or cancellation) deletes that staging folder,
+/// so a model is either fully installed or not there at all.
+///
+/// A download that stops starts again from the first byte: there is no resuming. URLSession's
+/// resume data only exists for a task cancelled with `cancel(byProducingResumeData:)`, would
+/// have to outlive the app to be worth having, and is refused by a server that has since
+/// changed the file, so it buys back little for a model downloaded once.
 public struct ModelInstaller: Sendable {
   public let locations: ModelLocations
   private let fetcher: any FileFetcher
   private let compiler: any ModelCompiler
+  private let freeSpace: @Sendable (URL) -> Int64?
 
+  /// `freeSpace` answers how many bytes can be written at a URL, nil when the volume will not
+  /// say; a test hands in a fixed figure.
   public init(
     locations: ModelLocations, fetcher: any FileFetcher = URLSessionFetcher(),
-    compiler: any ModelCompiler = CoreMLCompiler()
+    compiler: any ModelCompiler = CoreMLCompiler(),
+    freeSpace: @escaping @Sendable (URL) -> Int64? = ModelInstaller.availableCapacity
   ) {
     self.locations = locations
     self.fetcher = fetcher
     self.compiler = compiler
+    self.freeSpace = freeSpace
+  }
+
+  /// The "important usage" figure rather than the plain available capacity: it counts the
+  /// purgeable space (caches, iCloud files already uploaded) the system frees on demand for a
+  /// download the user asked for, which is what this is. The plain figure leaves that out and
+  /// refuses downloads that would have fitted.
+  public static func availableCapacity(at url: URL) -> Int64? {
+    try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+      .volumeAvailableCapacityForImportantUsage
+  }
+
+  /// What the install holds on disk at its peak: the downloaded files, and for Core ML the
+  /// compiled model beside them, about as large again, until the package is deleted. The
+  /// check is to refuse a download that cannot fit, before an hour of it is spent; a disk
+  /// that fills up anyway is still reported as `.diskFull` when the write fails.
+  static func spaceNeeded(for entry: ModelEntry) -> Int64 {
+    let total = entry.totalBytes
+    return entry.huggingFace?.format == .coreML ? 2 * total : total
   }
 
   /// Returns the compiled model's URL. `@concurrent` so hashing hundreds of megabytes never
@@ -60,11 +97,14 @@ public struct ModelInstaller: Sendable {
       throw ModelInstallError.notDownloadable(entry.id)
     }
     let files = FileManager.default
-    let staging = locations.staging(for: entry.id)
-    try? files.removeItem(at: staging)
+    let staging = locations.staging(for: entry.id, run: UUID())
+    try Self.mappingDiskFull { try locations.createRoot() }
+    let needed = Self.spaceNeeded(for: entry)
+    if let available = freeSpace(locations.root), available < needed {
+      throw ModelInstallError.notEnoughSpace(needed: needed, available: available)
+    }
     do {
       try Self.mappingDiskFull {
-        try locations.createRoot()
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
       }
       let total = entry.totalBytes
@@ -77,10 +117,17 @@ public struct ModelInstaller: Sendable {
           progress(.downloading(received: base + received, total: total))
         }
         let destination = staging.appending(path: file.path)
-        try Self.mappingDiskFull {
-          try files.createDirectory(
-            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-          try files.moveItem(at: temporary, to: destination)
+        do {
+          try Self.mappingDiskFull {
+            try files.createDirectory(
+              at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.moveItem(at: temporary, to: destination)
+          }
+        } catch {
+          // The fetcher handed this file over; until it is in staging nothing else deletes
+          // it, and a failed move would leave hundreds of megabytes in the temporary folder.
+          try? files.removeItem(at: temporary)
+          throw error
         }
         try Self.verify(destination, against: file, repo: source.repo)
         done += file.bytes
@@ -99,8 +146,15 @@ public struct ModelInstaller: Sendable {
       }
       let target = locations.installed(for: entry.id, source: source)
       try? files.removeItem(at: target)
-      try Self.mappingDiskFull { try files.moveItem(at: prepared, to: target) }
+      do {
+        try Self.mappingDiskFull { try files.moveItem(at: prepared, to: target) }
+      } catch {
+        // A compiled Core ML model sits in the temporary folder, outside staging.
+        try? files.removeItem(at: prepared)
+        throw error
+      }
       Self.removeEverything(in: locations.folder(for: entry.id), except: target)
+      try? files.removeItem(at: staging)
       return target
     } catch {
       try? files.removeItem(at: staging)
@@ -175,10 +229,16 @@ public struct ModelInstaller: Sendable {
     return false
   }
 
+  /// Removes the older revisions beside `keep`. Staging folders are left alone, this run's
+  /// included (the caller removes its own): another one belongs to a run still going, and is
+  /// that run's to delete, or the launch sweep's if the app quits first.
   private static func removeEverything(in folder: URL, except keep: URL) {
     let files = FileManager.default
     let children = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))
-    for child in children ?? [] where child.standardizedFileURL != keep.standardizedFileURL {
+    for child in children ?? []
+    where child.standardizedFileURL != keep.standardizedFileURL
+      && !ModelLocations.isStaging(child)
+    {
       try? files.removeItem(at: child)
     }
   }

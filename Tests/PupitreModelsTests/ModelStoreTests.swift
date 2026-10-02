@@ -81,13 +81,24 @@ struct ModelStoreTests {
     #expect(s.activeID(for: .separate) == "a")
   }
 
-  /// Review Focus 3: the app quit mid-download.
+  /// Review Focus 3: the app quit mid-download, possibly with more than one run's staging
+  /// folder left, or the single `staging` folder of an earlier version.
   @Test func launchSweepsAnAbandonedDownload() throws {
-    let staging = locations.staging(for: "a")
-    try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    let abandoned = [
+      locations.staging(for: "a", run: UUID()), locations.staging(for: "a", run: UUID()),
+      locations.folder(for: "a").appending(path: "staging", directoryHint: .isDirectory),
+    ]
+    for staging in abandoned {
+      try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    }
+    let kept = try fakeInstalled(a)
+    #expect(locations.stagingFolders(for: "a").count == 3)
     let s = store()
-    #expect(s.state(of: a) == .notInstalled)
-    #expect(!FileManager.default.fileExists(atPath: staging.path()))
+    #expect(s.state(of: a) == .ready(kept))
+    #expect(locations.stagingFolders(for: "a").isEmpty)
+    for staging in abandoned {
+      #expect(!FileManager.default.fileExists(atPath: staging.path()))
+    }
   }
 
   @Test func installEndsReadyAndActivatesTheFirstModelOfItsStep() async {
@@ -158,6 +169,52 @@ struct ModelStoreTests {
       Issue.record("expected ready, got \(String(describing: s.state(of: a)))")
       return
     }
+    #expect(locations.stagingFolders(for: "a").isEmpty)
+  }
+
+  /// Download right after Cancel, while the cancelled run is still unwinding, starts a new
+  /// download. It used to hand back the dying run, which then ended with nothing installed,
+  /// so the button did nothing.
+  @Test func downloadingRightAfterCancellingStartsAgain() async throws {
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("weight.bin", .slowToCancel(.milliseconds(100)))
+    let s = store(fetcher: fetcher)
+    let first = s.install(a)
+    // Into the weights, which are what is slow to stop; a fixed sleep is not enough when the
+    // suites run in parallel.
+    while fetcher.requested.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+    s.cancel(a)
+    #expect(s.state(of: a) == .notInstalled)  // at once, not when the run stops
+    fetcher.set("weight.bin", .data(Fixture.weights))
+    let second = s.install(a)
+    #expect(second != first)
+    guard case .downloading? = s.state(of: a) else {
+      Issue.record("expected downloading, got \(String(describing: s.state(of: a)))")
+      return
+    }
+    await second.value
+    await first.value
+    #expect(
+      s.state(of: a) == .ready(locations.installed(for: "a", revision: a.huggingFace!.revision)))
+    // The new run waited for the old one to unwind before fetching anything.
+    let log = fetcher.log
+    let unwound = try #require(log.firstIndex(of: "unwound"), "\(log)")
+    #expect(log.count == 7)
+    #expect(
+      Array(log[(unwound + 1)...]) == [
+        "fetch Manifest.json", "fetch model.mlmodel", "fetch weight.bin",
+      ])
+    #expect(locations.stagingFolders(for: "a").isEmpty)
+  }
+
+  /// Cancelling twice, or a model with nothing running, is a no-op.
+  @Test func cancellingWithNothingRunningChangesNothing() throws {
+    let ready = try fakeInstalled(a)
+    let s = store()
+    s.cancel(a)
+    s.cancel(b)
+    #expect(s.state(of: a) == .ready(ready))
+    #expect(s.state(of: b) == .notInstalled)
   }
 
   @Test func activeFallsBackToTheDefaultThenTheFirstInstalledThenNothing() throws {

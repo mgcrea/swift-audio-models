@@ -8,9 +8,10 @@ import Testing
 /// checks the MLX separator against PyTorch. Off unless PUPITRE_LIVE=1:
 /// `make test-models-live`.
 // .serialized: the tests share the cache and call `installedDemucs()`, which installs into
-// a common staging folder when nothing is cached yet. Run in parallel (Swift Testing's
-// default), two installs of the same entry race on that folder; serialized, the first
-// install populates the cache and the second finds it already there.
+// it when nothing is cached yet. Run in parallel (Swift Testing's default), two installs of
+// the same entry each download 110 MB into a staging folder of their own, and the second to
+// finish replaces the installed folder under a test that is reading it; serialized, the
+// first install populates the cache and the second finds it already there.
 @Suite(
   "Live separation",
   .enabled(if: ProcessInfo.processInfo.environment["PUPITRE_LIVE"] == "1"),

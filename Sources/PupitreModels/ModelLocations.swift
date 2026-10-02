@@ -1,8 +1,9 @@
 import Foundation
 
-/// Where models live on disk. One folder per model id; inside it a `staging` folder while a
-/// download runs and `<revision>.mlmodelc` (Core ML) or `<revision>.mlx` (MLX weights) once it
-/// is ready, so a newer pinned revision never mixes with the files of an older one.
+/// Where models live on disk. One folder per model id; inside it a `staging-<UUID>` folder
+/// per download while it runs, and `<revision>.mlmodelc` (Core ML) or `<revision>.mlx` (MLX
+/// weights) once it is ready, so a newer pinned revision never mixes with the files of an
+/// older one.
 public struct ModelLocations: Sendable {
   public let root: URL
 
@@ -32,8 +33,28 @@ public struct ModelLocations: Sendable {
     root.appending(path: id, directoryHint: .isDirectory)
   }
 
-  public func staging(for id: String) -> URL {
-    folder(for: id).appending(path: "staging", directoryHint: .isDirectory)
+  /// The staging folder of one download. Per run rather than per model: a cancelled run
+  /// cleans up after itself once it unwinds, which can be after the next run of the same
+  /// model has started, and with one shared folder that cleanup deleted the new run's files.
+  public func staging(for id: String, run: UUID) -> URL {
+    folder(for: id).appending(
+      path: "\(Self.stagingPrefix)-\(run.uuidString)", directoryHint: .isDirectory)
+  }
+
+  /// Every staging folder of a model, whichever run made it, including the single `staging`
+  /// folder earlier versions used. What the launch sweep removes: nothing is downloading
+  /// then, so any of them is a download the app quit in the middle of.
+  public func stagingFolders(for id: String) -> [URL] {
+    let children = try? FileManager.default.contentsOfDirectory(
+      at: folder(for: id), includingPropertiesForKeys: nil)
+    return (children ?? []).filter(Self.isStaging)
+  }
+
+  static let stagingPrefix = "staging"
+
+  static func isStaging(_ url: URL) -> Bool {
+    let name = url.lastPathComponent
+    return name == stagingPrefix || name.hasPrefix("\(stagingPrefix)-")
   }
 
   public func installed(for id: String, revision: String, format: ModelFormat = .coreML) -> URL {

@@ -1,19 +1,49 @@
 import Accelerate
 
-/// Running Demucs over a whole song, as `demucs.separate` does it: normalise by the mono mix,
-/// cut fixed-length chunks with a 25% overlap, weight each chunk with a triangle, and divide
-/// by the summed weights. The model itself is a closure, so the Core ML and MLX separators
-/// share this and it is tested without a model.
+/// Running Demucs over a whole song as demucs 4's `separate` does it with `--shifts 0`:
+/// normalise by the mono mix, then `apply_model(split=True, overlap=0.25)`, which cuts
+/// fixed-length chunks with a 25% overlap, weights each chunk with a triangle, and divides by
+/// the summed weights. The model itself is a closure, so the Core ML and MLX separators share
+/// this and it is tested without a model.
+///
+/// Two details are demucs' own and easy to get wrong, because a simpler scheme passes every
+/// test that compares Swift with a script written to match the Swift:
+///
+/// - A chunk that runs past the end of the song is *centred* in the model's window
+///   (`TensorChunk.padded`): the window starts half the shortfall before the chunk, so the
+///   model sees real audio on its left and zeros only past the song's end, and the chunk's
+///   samples are read back from the middle of the output (`center_trim`). Every chunk whose
+///   offset lies within a segment of the end is one of these, and there can be two.
+/// - Its triangle is still the first `count` weights, rising only: demucs trims the output
+///   first and weights what is left from the start of the triangle.
+///
+/// Not followed: the shift trick (`shifts=1`, demucs' default), which pads by half a second
+/// and offsets the song by a *random* amount, so its output differs from run to run; and the
+/// standard deviation, which demucs takes with N - 1 and vDSP with N, a relative difference of
+/// one over twice the song's length.
 enum DemucsChunking {
-  /// What a model returned for one chunk: adds the first `count` samples of one stem's
-  /// channel, times `weights`, into `destination` from `start`.
+  /// What a model returned for one chunk: adds `count` samples of one stem's channel, read
+  /// from sample `from` of the model's output, times `weights`, into `destination` from
+  /// `start`.
   typealias ChunkOutput = (
-    _ stem: Int, _ channel: Int, _ count: Int, _ weights: [Float],
+    _ stem: Int, _ channel: Int, _ from: Int, _ count: Int, _ weights: [Float],
     _ destination: UnsafeMutableBufferPointer<Float>, _ start: Int
   ) throws -> Void
 
-  /// Separates `audio` with `predict`, which gets one normalised chunk (left then right,
-  /// `segment` samples each, the tail zero-padded) and returns its stems in `names` order.
+  /// One model call. The song's samples `offset ..< offset + count` are this chunk's share of
+  /// the result; the model sees them inside a `segment`-long window that begins at song
+  /// sample `start`, which is negative when the window begins before the song.
+  struct Window: Equatable {
+    var offset: Int
+    var count: Int
+    var start: Int
+    /// Where the chunk's own samples sit in the window, and so in the model's output.
+    var lead: Int { offset - start }
+  }
+
+  /// Separates `audio` with `predict`, which gets one normalised window (left then right,
+  /// `segment` samples each, zeros wherever it reaches past the song) and returns its stems
+  /// in `names` order.
   static func separate(
     _ audio: StereoAudio, names: [String], segment: Int,
     progress: @Sendable (Int, Int) -> Void,
@@ -25,7 +55,7 @@ enum DemucsChunking {
       return Stems(names: names, audio: names.map { _ in StereoAudio(left: [], right: []) })
     }
     let (mean, std) = normalisation(left: audio.left, right: audio.right)
-    let offsets = offsets(total: total, segment: segment)
+    let windows = windows(total: total, segment: segment)
     let weights = weights(segment: segment)
     // One array per stem per channel, filled chunk by chunk, de-normalised in place below and
     // moved into the result — never duplicated into a second, equally large structure.
@@ -34,27 +64,27 @@ enum DemucsChunking {
     var weightSum = [Float](repeating: 0, count: total)
     var chunk = [Float](repeating: 0, count: 2 * segment)
 
-    for (index, offset) in offsets.enumerated() {
+    for (index, window) in windows.enumerated() {
       try Task.checkCancellation()
-      let count = min(segment, total - offset)
       chunk.withUnsafeMutableBufferPointer { buffer in
         for (channel, samples) in [audio.left, audio.right].enumerated() {
           fill(
-            buffer, at: channel * segment, segment: segment, from: samples, offset: offset,
-            mean: mean, std: std)
+            buffer, at: channel * segment, segment: segment, from: samples,
+            start: window.start, mean: mean, std: std)
         }
       }
       let output = try await predict(chunk)
+      let (from, count, offset) = (window.lead, window.count, window.offset)
       for stem in 0..<stemCount {
         try left[stem].withUnsafeMutableBufferPointer { destination in
-          try output(stem, 0, count, weights, destination, offset)
+          try output(stem, 0, from, count, weights, destination, offset)
         }
         try right[stem].withUnsafeMutableBufferPointer { destination in
-          try output(stem, 1, count, weights, destination, offset)
+          try output(stem, 1, from, count, weights, destination, offset)
         }
       }
       addWeights(weights, count: count, into: &weightSum, at: offset)
-      progress(index + 1, offsets.count)
+      progress(index + 1, windows.count)
     }
 
     // De-normalise in place (divide by the summed weights, then undo the global mix
@@ -97,6 +127,17 @@ enum DemucsChunking {
     return Array(Swift.stride(from: 0, to: total, by: stride))
   }
 
+  /// The model call at each offset, placed as `TensorChunk(mix, offset, segment)
+  /// .padded(segment)` places it: a full chunk is its own window; a short one is centred, its
+  /// window starting `(segment - count) / 2` samples early (Swift's `/` and Python's `//`
+  /// agree on a non-negative number).
+  static func windows(total: Int, segment: Int, overlap: Double = 0.25) -> [Window] {
+    offsets(total: total, segment: segment, overlap: overlap).map { offset in
+      let count = min(segment, total - offset)
+      return Window(offset: offset, count: count, start: offset - (segment - count) / 2)
+    }
+  }
+
   /// 1, 2, …, n/2, n/2, …, 2, 1, scaled so the peak is 1.
   static func weights(segment: Int) -> [Float] {
     let half = segment / 2
@@ -117,25 +158,32 @@ enum DemucsChunking {
     return (mean, max(std, 1e-8))
   }
 
-  /// Writes one channel of a model input chunk into `destination` at `base`: `count` samples
-  /// of the song from `offset`, normalised as `(x - mean) / std`, then zeros up to `segment`.
-  /// The same two operations the scalar form does, in the same order, through vDSP: a Debug
-  /// build runs a per-sample Swift loop an order of magnitude slower than Release.
+  /// Writes one channel of a model input window into `destination` at `base`: the song's
+  /// samples `start ..< start + segment`, normalised as `(x - mean) / std`, with zeros for any
+  /// position before the song's first sample or past its last. The same two operations the
+  /// scalar form does, in the same order, through vDSP: a Debug build runs a per-sample Swift
+  /// loop an order of magnitude slower than Release.
   static func fill(
     _ destination: UnsafeMutableBufferPointer<Float>, at base: Int, segment: Int,
-    from samples: [Float], offset: Int, mean: Float, std: Float
+    from samples: [Float], start: Int, mean: Float, std: Float
   ) {
-    let count = min(segment, samples.count - offset)
     let target = destination.baseAddress! + base
-    var shift = -mean
-    var divisor = std
-    samples.withUnsafeBufferPointer { source in
-      vDSP_vsadd(source.baseAddress! + offset, 1, &shift, target, 1, vDSP_Length(count))
+    // The song's part of the window, clamped so a window wholly outside it is all zeros.
+    let first = min(max(0, start), samples.count)
+    let end = max(first, min(samples.count, start + segment))
+    let before = min(segment, first - start)
+    let count = min(segment - before, end - first)
+    if before > 0 { target.update(repeating: 0, count: before) }
+    if count > 0 {
+      var shift = -mean
+      var divisor = std
+      samples.withUnsafeBufferPointer { source in
+        vDSP_vsadd(source.baseAddress! + first, 1, &shift, target + before, 1, vDSP_Length(count))
+      }
+      vDSP_vsdiv(target + before, 1, &divisor, target + before, 1, vDSP_Length(count))
     }
-    vDSP_vsdiv(target, 1, &divisor, target, 1, vDSP_Length(count))
-    if count < segment {
-      (target + count).update(repeating: 0, count: segment - count)
-    }
+    let after = segment - before - count
+    if after > 0 { (target + before + count).update(repeating: 0, count: after) }
   }
 
   /// Adds the first `count` weights into `sum` at `start`.
@@ -146,14 +194,15 @@ enum DemucsChunking {
     }
   }
 
-  /// Adds `count` samples of one stem and channel from a model output laid out as
-  /// (batch, stem, channel, sample) with any `strides`, times `weights`, into `destination`
-  /// starting at `start`, through vDSP.
+  /// Adds `count` samples of one stem and channel, from sample `from` of a model output laid
+  /// out as (batch, stem, channel, sample) with any `strides`, times `weights`, into
+  /// `destination` starting at `start`, through vDSP.
   static func accumulate(
-    _ source: UnsafeBufferPointer<Float>, strides: [Int], stem: Int, channel: Int, count: Int,
-    weights: [Float], into destination: UnsafeMutableBufferPointer<Float>, at start: Int
+    _ source: UnsafeBufferPointer<Float>, strides: [Int], stem: Int, channel: Int,
+    from: Int = 0, count: Int, weights: [Float],
+    into destination: UnsafeMutableBufferPointer<Float>, at start: Int
   ) {
-    let base = stem * strides[1] + channel * strides[2]
+    let base = stem * strides[1] + channel * strides[2] + from * strides[3]
     let target = destination.baseAddress! + start
     vDSP_vma(
       source.baseAddress! + base, vDSP_Stride(strides[3]), weights, 1, target, 1, target, 1,
