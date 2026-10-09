@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # AudioModelsTests only. StemSeparationTests run MLX on the GPU, which GitHub's virtualised
+  # macOS runners are not relied on for; they run locally with `swift test`.
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Show toolchain
+        run: swift --version
+      - name: Test
+        run: swift test --filter AudioModelsTests
+
+  # A gate rather than a suggestion: --strict turns every lint finding into a failure.
+  lint:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lint
+        run: xcrun swift-format lint --strict --recursive Package.swift Sources Tests

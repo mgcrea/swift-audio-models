@@ -1,0 +1,32 @@
+# swift-audio-models
+
+Machine-learning models for audio, run on the device, shared by Pochette, Pupitre and
+Cadence. Private.
+
+| Product          | What it is                                                                 |
+| ---------------- | -------------------------------------------------------------------------- |
+| `AudioModels`    | A model entry pinned to a Hugging Face commit with every file's size and SHA-256; the installer that checks them; the observable store an app's Models pane reads; `StereoAudio` and decoding any audio file into it. Foundation, CryptoKit, Core ML, AVFoundation. |
+| `StemSeparation` | HTDemucs (Meta, MIT) on MLX, a network written in Swift: a song into drums, bass, other, vocals, guitar and piano. `ModelEntry.demucs6Stem` pins its weights. Depends on mlx-swift, pinned exactly. |
+
+Each app keeps its own registry (which entries its Settings list, which is the default per
+step), its own models folder (`ModelLocations.applicationSupport("<App>")`) and its own
+defaults prefix. A model id and an app's folder name never change: either change orphans
+installed models.
+
+Planned: `NoteTranscription` (Basic Pitch, Core ML) and `SpeechTranscription` (from Cadence).
+The design is Pochette's `docs/superpowers/specs/2026-10-09-audio-models-design.md`.
+
+## Tests
+
+`swift test` runs offline in seconds once mlx-swift is fetched. The MLX tests run on the GPU.
+The live suite downloads the real Demucs weights (110 MB, cached in
+`~/Library/Caches/AudioModelsLiveTest`) and checks the separator against PyTorch above 60 dB:
+
+    AUDIO_MODELS_LIVE=1 swift test --filter LiveSeparationTests
+
+Its clip and reference stems are in Git LFS: run `git lfs pull` after cloning.
+
+`Scripts/` regenerates the fixtures; `Models/` holds each published model's conversion and
+how to add one.
+
+Releases are tagged `x.y.z`; the apps pin `.upToNextMinor(from:)`.
