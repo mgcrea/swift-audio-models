@@ -78,6 +78,9 @@ public struct ModelEntry: Identifiable, Hashable, Sendable {
   public enum Source: Hashable, Sendable {
     /// Ships inside the app as `<resource>.mlmodelc`: nothing to download.
     case bundled(resource: String)
+    /// Ships inside the package that runs it, at this URL: nothing to download, and nothing
+    /// for an app to remove.
+    case packaged(URL)
     case huggingFace(HuggingFaceSource)
     /// Listed so the roadmap is visible; nothing to install yet.
     case planned

@@ -348,4 +348,33 @@ struct ModelStoreTests {
     }
     #expect(s.activeID(for: .notes) == "tiny")
   }
+
+  /// A model inside the package that runs it: ready from the start, and nothing to remove.
+  /// The store's root is a sibling folder: a store deletes every unlisted folder in its root.
+  @Test func aPackagedModelIsReadyAndCannotBeRemoved() throws {
+    let folder = temp.url.appending(path: "Tiny.mlpackage", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let packaged = ModelEntry(
+      id: "tiny", step: .notes, displayName: "Tiny", summary: "", source: .packaged(folder),
+      license: .apache2)
+    let s = ModelStore(
+      installer: ModelInstaller(locations: ModelLocations(root: temp.url.appending(path: "m"))),
+      registry: [packaged], defaultIDs: [:], defaultsPrefix: "test.model", defaults: defaults)
+    #expect(s.state(of: packaged) == .ready(folder))
+    #expect(s.installedURL(for: .notes) == folder)
+    s.uninstall(packaged)
+    #expect(s.state(of: packaged) == .ready(folder))
+    #expect(FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
+  }
+
+  @Test func aPackagedModelWhoseFilesAreGoneFails() {
+    let packaged = ModelEntry(
+      id: "tiny", step: .notes, displayName: "Tiny", summary: "",
+      source: .packaged(temp.url.appending(path: "Missing.mlpackage")), license: .apache2)
+    let s = ModelStore(
+      installer: ModelInstaller(locations: ModelLocations(root: temp.url.appending(path: "m"))),
+      registry: [packaged], defaultIDs: [:], defaultsPrefix: "test.model", defaults: defaults)
+    #expect(s.state(of: packaged) == .failed("Tiny is missing from the app."))
+    #expect(s.installedURL(for: .notes) == nil)
+  }
 }

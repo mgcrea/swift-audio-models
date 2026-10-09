@@ -121,6 +121,9 @@ public final class ModelStore {
     case .bundled(let resource):
       return bundle.url(forResource: resource, withExtension: "mlmodelc").map { .ready($0) }
         ?? .failed("\(entry.displayName) is missing from the app.")
+    case .packaged(let url):
+      return FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+        ? .ready(url) : .failed("\(entry.displayName) is missing from the app.")
     case .huggingFace:
       return states[entry.id] ?? .notInstalled
     }
@@ -140,7 +143,7 @@ public final class ModelStore {
     switch entry.source {
     case .planned:
       return nil
-    case .bundled:
+    case .bundled, .packaged:
       if case .ready(let url)? = state(of: entry) { return url }
       return nil
     case .huggingFace:
