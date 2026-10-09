@@ -19,7 +19,7 @@ values of 1e-3 and 1e-4 a wrong branch would hardly show.
 
 Run from the repo root:
   uv run --python 3.12 --with 'torch==2.8.0' --with 'demucs==4.1.0' --with 'mlx==0.32.2' \
-    --with 'numpy<2.5' python apps/apple/Packages/PupitreModels/Scripts/make_mlx_fixture.py
+    --with 'numpy<2.5' python Scripts/make_mlx_fixture.py
 """
 import sys
 from fractions import Fraction
@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(ROOT / "docs/models/htdemucs-6s-mlx"))
 import export  # noqa: E402  (the published model's exporter)
 
-OUT = Path(__file__).resolve().parents[1] / "Tests/PupitreModelsTests/Fixtures/mlx"
+OUT = Path(__file__).resolve().parents[1] / "Tests/StemSeparationTests/Fixtures/mlx"
 SR = 44_100
 
 torch.manual_seed(0)

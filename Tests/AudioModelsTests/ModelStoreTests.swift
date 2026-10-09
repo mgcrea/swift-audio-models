@@ -1,13 +1,13 @@
 import Foundation
 import Testing
 
-@testable import PupitreModels
+@testable import AudioModels
 
 @Suite("Model store")
 @MainActor
 struct ModelStoreTests {
   let temp = TempDir()
-  let defaults = UserDefaults(suiteName: "PupitreModelsTests-\(UUID().uuidString)")!
+  let defaults = UserDefaults(suiteName: "AudioModelsTests-\(UUID().uuidString)")!
   let a = Fixture.entry(id: "a")
   let b = Fixture.entry(id: "b")
   let planned = ModelEntry(
@@ -18,7 +18,7 @@ struct ModelStoreTests {
 
   private func store(
     fetcher: FakeFetcher = .serving(), compiler: FakeCompiler = FakeCompiler(),
-    defaultIDs: [PipelineStep: String] = [.separate: "a"]
+    defaultIDs: [ModelStep: String] = [.separate: "a"]
   ) -> ModelStore {
     ModelStore(
       installer: ModelInstaller(locations: locations, fetcher: fetcher, compiler: compiler),

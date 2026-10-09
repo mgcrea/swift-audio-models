@@ -1,7 +1,8 @@
 import Foundation
 import Testing
 
-@testable import PupitreModels
+import AudioModels
+@testable import StemSeparation
 
 @Suite("Demucs chunking")
 struct DemucsChunkingTests {

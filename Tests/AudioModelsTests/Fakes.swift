@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-@testable import PupitreModels
+@testable import AudioModels
 
 /// A scratch folder per test, removed when the test's value goes away.
 ///
@@ -12,7 +12,7 @@ final class TempDir: @unchecked Sendable {
   let url: URL
   init() {
     url = FileManager.default.temporaryDirectory
-      .appending(path: "PupitreModelsTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+      .appending(path: "AudioModelsTests-\(UUID().uuidString)", directoryHint: .isDirectory)
     try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
   }
   deinit { try? FileManager.default.removeItem(at: url) }
@@ -29,7 +29,7 @@ enum Fixture {
   static let weights = Data((0..<4096).map { UInt8($0 % 251) })
 
   static func entry(
-    id: String = "fake", step: PipelineStep = .separate,
+    id: String = "fake", step: ModelStep = .separate,
     revision: String = String(repeating: "a", count: 40)
   ) -> ModelEntry {
     let pkg = "Fake.mlpackage"

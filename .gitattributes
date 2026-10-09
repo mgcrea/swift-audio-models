@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+# The live test's clip and its PyTorch stems: 29 MB of float WAV, read only by the live suite
+# (AUDIO_MODELS_LIVE=1). A clone without `git lfs pull` gets pointers, and that suite fails on
+# them; every other test runs without.
+Tests/StemSeparationTests/Fixtures/live/*.wav filter=lfs diff=lfs merge=lfs -text

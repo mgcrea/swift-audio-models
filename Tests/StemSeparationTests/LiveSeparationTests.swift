@@ -2,7 +2,8 @@ import AVFoundation
 import Foundation
 import Testing
 
-@testable import PupitreModels
+import AudioModels
+@testable import StemSeparation
 
 /// Downloads the real Demucs weights (110 MB, cached between runs under ~/Library/Caches) and
 /// checks the MLX separator against PyTorch. Off unless PUPITRE_LIVE=1:
@@ -23,8 +24,8 @@ struct LiveSeparationTests {
   static let cache = ModelLocations(
     root: URL.cachesDirectory.appending(path: "PupitreModelsLiveTest", directoryHint: .isDirectory))
 
-  private func installedDemucs(_ id: String = "demucs-6s-mlx") async throws -> (URL, ModelEntry) {
-    let entry = try #require(ModelRegistry.entry(id: id))
+  private func installedDemucs() async throws -> (URL, ModelEntry) {
+    let entry = ModelEntry.demucs6Stem
     let source = try #require(entry.huggingFace)
     let installed = Self.cache.installed(for: entry.id, source: source)
     if FileManager.default.fileExists(atPath: installed.path()) { return (installed, entry) }
@@ -95,7 +96,7 @@ struct LiveSeparationTests {
   /// `installedDemucs()` short-circuits once the model is already installed, and this needs a
   /// real, in-progress network download to say anything.
   @Test func reportsIntermediateDownloadProgress() async throws {
-    let entry = try #require(ModelRegistry.entry(id: "demucs-6s-mlx"))
+    let entry = ModelEntry.demucs6Stem
     let source = try #require(entry.huggingFace)
     let file = try #require(source.files.first)
     let progress = ByteProgress()
@@ -114,7 +115,7 @@ struct LiveSeparationTests {
 
   /// Review Focus 4: a short silent input.
   @Test func twoSecondsOfSilenceGiveSilentStemsOfTheSameLength() async throws {
-    let (weights, entry) = try await installedDemucs("demucs-6s-mlx")
+    let (weights, entry) = try await installedDemucs()
     let separator = try await MLXDemucsSeparator(weights: weights, entry: entry)
     let silence = StereoAudio(
       left: .init(repeating: 0, count: 88_200), right: .init(repeating: 0, count: 88_200))

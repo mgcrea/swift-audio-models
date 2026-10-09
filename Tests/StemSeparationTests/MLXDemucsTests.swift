@@ -2,7 +2,8 @@ import Foundation
 import MLX
 import Testing
 
-@testable import PupitreModels
+import AudioModels
+@testable import StemSeparation
 
 /// The MLX network and separator against PyTorch, offline, on a tiny randomly initialised
 /// HTDemucs of htdemucs_6s's architecture (Fixtures/mlx, from Scripts/make_mlx_fixture.py).

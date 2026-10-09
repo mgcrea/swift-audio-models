@@ -9,7 +9,7 @@ so the content only has to be music-like.
 
 Run from the repo root:
   uv run --python 3.12 --with 'torch==2.8.0' --with 'demucs==4.1.0' --with soundfile \
-    --with 'numpy<2.5' python apps/apple/Packages/PupitreModels/Scripts/make_live_fixture.py
+    --with 'numpy<2.5' python Scripts/make_live_fixture.py
 """
 from pathlib import Path
 
@@ -19,7 +19,7 @@ import torch
 from demucs.apply import apply_model
 from demucs.pretrained import get_model
 
-OUT = Path(__file__).resolve().parents[1] / "Tests/PupitreModelsTests/Fixtures/live"
+OUT = Path(__file__).resolve().parents[1] / "Tests/StemSeparationTests/Fixtures/live"
 SR, SECONDS, SEG = 44_100, 12, 343_980
 
 rng = np.random.default_rng(1234)

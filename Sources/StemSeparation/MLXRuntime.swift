@@ -1,4 +1,5 @@
 import Accelerate
+import AudioModels
 import Foundation
 import MLX
 

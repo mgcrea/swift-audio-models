@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import PupitreModels
+@testable import AudioModels
 
 /// `URLSessionFetcher` against a `URLProtocol` stub, so the real delegate plumbing runs
 /// without the network. The URL's path picks the stub's behaviour.

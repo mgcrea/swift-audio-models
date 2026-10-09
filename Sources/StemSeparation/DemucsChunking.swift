@@ -1,4 +1,5 @@
 import Accelerate
+import AudioModels
 
 /// Running Demucs over a whole song as demucs 4's `separate` does it with `--shifts 0`:
 /// normalise by the mono mix, then `apply_model(split=True, overlap=0.25)`, which cuts

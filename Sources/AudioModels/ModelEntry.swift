@@ -85,7 +85,7 @@ public struct ModelEntry: Identifiable, Hashable, Sendable {
 
   /// Stable: it names the folder on disk and the defaults keys.
   public let id: String
-  public let step: PipelineStep
+  public let step: ModelStep
   public let displayName: String
   public let summary: String
   /// Who made the model (the lab or company, not who converted it), shown beside its licence.
@@ -98,7 +98,7 @@ public struct ModelEntry: Identifiable, Hashable, Sendable {
   public let outputs: [String]
 
   public init(
-    id: String, step: PipelineStep, displayName: String, summary: String,
+    id: String, step: ModelStep, displayName: String, summary: String,
     author: String? = nil, source: Source, license: License, attribution: String? = nil,
     outputs: [String] = []
   ) {

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import PupitreModels
+@testable import AudioModels
 
 @Suite("Model installer")
 struct ModelInstallerTests {

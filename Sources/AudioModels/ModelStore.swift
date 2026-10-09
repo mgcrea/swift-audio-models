@@ -1,8 +1,9 @@
 import Foundation
 import Observation
 
-/// What is installed, what is downloading, and which model each step uses. One shared instance
-/// for the app, because the Models pane and the song tools must agree on what is on disk.
+/// What is installed, what is downloading, and which model each step uses. An app makes one
+/// and shares it, because its Models pane and the flows that run models must agree on what is
+/// on disk.
 @Observable
 @MainActor
 public final class ModelStore {
@@ -16,9 +17,6 @@ public final class ModelStore {
     case failed(String)
   }
 
-  public static let shared = ModelStore(
-    installer: ModelInstaller(locations: .applicationSupport))
-
   public private(set) var states: [String: InstallState] = [:]
   /// The compiled model each downloaded entry can load right now. Kept apart from `states`,
   /// which tracks what an install is doing: while an outdated model updates, or after its
@@ -29,7 +27,7 @@ public final class ModelStore {
   /// to `.outdated` so it stays usable and removable.
   private var errors: [String: String] = [:]
   /// The user's choice per step, mirrored from defaults so SwiftUI observes it.
-  private var chosen: [PipelineStep: String] = [:]
+  private var chosen: [ModelStep: String] = [:]
   /// The run the user can see and cancel, per id. Cleared the moment it is cancelled or
   /// uninstalled, not when it ends: a cancelled run keeps going until its next cancellation
   /// check, and while it was still listed here, Download after Cancel handed back the dying
@@ -47,13 +45,14 @@ public final class ModelStore {
   @ObservationIgnored private var generations: [String: Int] = [:]
   @ObservationIgnored private let installer: ModelInstaller
   @ObservationIgnored private let registry: [ModelEntry]
-  @ObservationIgnored private let defaultIDs: [PipelineStep: String]
+  @ObservationIgnored private let defaultIDs: [ModelStep: String]
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let bundle: Bundle
 
+  /// `registry` is the app's list: the models its Settings show. A folder for any other id is
+  /// deleted at launch, so an app must keep every model it still offers in that list.
   public init(
-    installer: ModelInstaller, registry: [ModelEntry] = ModelRegistry.all,
-    defaultIDs: [PipelineStep: String] = ModelRegistry.defaultIDs,
+    installer: ModelInstaller, registry: [ModelEntry], defaultIDs: [ModelStep: String],
     defaults: UserDefaults = .standard, bundle: Bundle = .main
   ) {
     self.installer = installer
@@ -61,7 +60,7 @@ public final class ModelStore {
     self.defaultIDs = defaultIDs
     self.defaults = defaults
     self.bundle = bundle
-    for step in PipelineStep.allCases {
+    for step in ModelStep.allCases {
       chosen[step] = defaults.string(forKey: Self.activeKey(step))
     }
     Self.removeUnlistedModels(in: installer.locations, keeping: registry)
@@ -97,7 +96,7 @@ public final class ModelStore {
     }
   }
 
-  public static func activeKey(_ step: PipelineStep) -> String {
+  public static func activeKey(_ step: ModelStep) -> String {
     "pupitre.model.\(step.rawValue)"
   }
 
@@ -288,14 +287,14 @@ public final class ModelStore {
 
   /// The stored choice if it is usable; else the step's default if usable; else the first
   /// usable entry; else nil.
-  public func activeID(for step: PipelineStep) -> String? {
+  public func activeID(for step: ModelStep) -> String? {
     let usable = registry.filter { $0.step == step && isUsable($0) }.map(\.id)
     if let choice = chosen[step], usable.contains(choice) { return choice }
     if let fallback = defaultIDs[step], usable.contains(fallback) { return fallback }
     return usable.first
   }
 
-  public func setActive(_ id: String, for step: PipelineStep) {
+  public func setActive(_ id: String, for step: ModelStep) {
     guard let entry = registry.first(where: { $0.id == id && $0.step == step }),
       isUsable(entry)
     else { return }
@@ -305,7 +304,7 @@ public final class ModelStore {
 
   /// The installed model the step should load (a compiled Core ML model or a folder of MLX
   /// weights, as its entry's format says), or nil when the step has no usable model.
-  public func installedURL(for step: PipelineStep) -> URL? {
+  public func installedURL(for step: ModelStep) -> URL? {
     guard let id = activeID(for: step), let entry = registry.first(where: { $0.id == id })
     else { return nil }
     return url(of: entry)
