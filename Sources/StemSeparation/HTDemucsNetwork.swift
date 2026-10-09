@@ -15,8 +15,8 @@ import MLX
 /// throughout: the frequency branch is (B, Fr, T, C), the time branch (B, L, C).
 ///
 /// Checked layer by layer against PyTorch at 100–126 dB, and at 86–122 dB per stem on a
-/// real chunk (pupitre/docs/spikes/2026-09-27-htdemucs-mlx). Holds no mutable state: everything that
-/// depends only on the segment length is computed once, in `init`.
+/// real chunk (pupitre/docs/spikes/2026-09-27-htdemucs-mlx). Holds no mutable state:
+/// everything that depends only on the segment length is computed once, in `init`.
 final class HTDemucsNetwork {
   static let nfft = 4096
   static let hop = 1024

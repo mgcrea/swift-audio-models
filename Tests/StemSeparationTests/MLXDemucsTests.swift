@@ -1,8 +1,8 @@
+import AudioModels
 import Foundation
 import MLX
 import Testing
 
-import AudioModels
 @testable import StemSeparation
 
 /// The MLX network and separator against PyTorch, offline, on a tiny randomly initialised

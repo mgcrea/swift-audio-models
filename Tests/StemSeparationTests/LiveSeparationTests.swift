@@ -1,8 +1,8 @@
 import AVFoundation
+import AudioModels
 import Foundation
 import Testing
 
-import AudioModels
 @testable import StemSeparation
 
 /// Downloads the real Demucs weights (110 MB, cached between runs under ~/Library/Caches) and

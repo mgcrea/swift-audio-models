@@ -1,7 +1,7 @@
+import AudioModels
 import Foundation
 import Testing
 
-import AudioModels
 @testable import StemSeparation
 
 @Suite("Demucs chunking")

@@ -22,7 +22,8 @@ struct ModelStoreTests {
   ) -> ModelStore {
     ModelStore(
       installer: ModelInstaller(locations: locations, fetcher: fetcher, compiler: compiler),
-      registry: [a, b, planned], defaultIDs: defaultIDs, defaultsPrefix: "test.model", defaults: defaults)
+      registry: [a, b, planned], defaultIDs: defaultIDs, defaultsPrefix: "test.model",
+      defaults: defaults)
   }
 
   private func fakeInstalled(_ entry: ModelEntry, revision: String? = nil) throws -> URL {
@@ -339,7 +340,8 @@ struct ModelStoreTests {
       source: .bundled(resource: "Tiny"), license: .mit)
     let s = ModelStore(
       installer: ModelInstaller(locations: locations), registry: [bundled], defaultIDs: [:],
-      defaultsPrefix: "test.model", defaults: defaults, bundle: try #require(Bundle(url: bundleDir)))
+      defaultsPrefix: "test.model", defaults: defaults, bundle: try #require(Bundle(url: bundleDir))
+    )
     guard case .ready = s.state(of: bundled) else {
       Issue.record("expected ready")
       return
