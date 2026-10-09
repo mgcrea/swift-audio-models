@@ -11,11 +11,12 @@ public struct ModelLocations: Sendable {
     self.root = root
   }
 
-  /// `~/Library/Application Support/Pupitre/Models` (inside the sandbox container).
-  public static var applicationSupport: ModelLocations {
+  /// `~/Library/Application Support/<app>/Models`, inside the app's sandbox container. `app`
+  /// is a folder name the app keeps forever: changing it orphans every installed model.
+  public static func applicationSupport(_ app: String) -> ModelLocations {
     ModelLocations(
       root: URL.applicationSupportDirectory.appending(
-        path: "Pupitre/Models", directoryHint: .isDirectory))
+        path: "\(app)/Models", directoryHint: .isDirectory))
   }
 
   /// Creates the root if needed and keeps it out of backups: every model in it can be

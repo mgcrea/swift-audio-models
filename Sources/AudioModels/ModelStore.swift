@@ -46,22 +46,25 @@ public final class ModelStore {
   @ObservationIgnored private let installer: ModelInstaller
   @ObservationIgnored private let registry: [ModelEntry]
   @ObservationIgnored private let defaultIDs: [ModelStep: String]
+  @ObservationIgnored private let defaultsPrefix: String
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let bundle: Bundle
 
   /// `registry` is the app's list: the models its Settings show. A folder for any other id is
   /// deleted at launch, so an app must keep every model it still offers in that list.
+  /// `defaultsPrefix` names the app's defaults keys, for instance `pupitre.model`.
   public init(
     installer: ModelInstaller, registry: [ModelEntry], defaultIDs: [ModelStep: String],
-    defaults: UserDefaults = .standard, bundle: Bundle = .main
+    defaultsPrefix: String, defaults: UserDefaults = .standard, bundle: Bundle = .main
   ) {
+    self.defaultsPrefix = defaultsPrefix
     self.installer = installer
     self.registry = registry
     self.defaultIDs = defaultIDs
     self.defaults = defaults
     self.bundle = bundle
     for step in ModelStep.allCases {
-      chosen[step] = defaults.string(forKey: Self.activeKey(step))
+      chosen[step] = defaults.string(forKey: Self.activeKey(step, prefix: defaultsPrefix))
     }
     Self.removeUnlistedModels(in: installer.locations, keeping: registry)
     for entry in registry where entry.huggingFace != nil {
@@ -96,8 +99,14 @@ public final class ModelStore {
     }
   }
 
-  public static func activeKey(_ step: ModelStep) -> String {
-    "pupitre.model.\(step.rawValue)"
+  /// Where the user's choice for `step` is kept: `<prefix>.<step>`. The prefix is the app's,
+  /// kept forever, so a choice made in an earlier version is still found.
+  public nonisolated static func activeKey(_ step: ModelStep, prefix: String) -> String {
+    "\(prefix).\(step.rawValue)"
+  }
+
+  public func activeKey(_ step: ModelStep) -> String {
+    Self.activeKey(step, prefix: defaultsPrefix)
   }
 
   public var locations: ModelLocations { installer.locations }
@@ -299,7 +308,7 @@ public final class ModelStore {
       isUsable(entry)
     else { return }
     chosen[step] = id
-    defaults.set(id, forKey: Self.activeKey(step))
+    defaults.set(id, forKey: activeKey(step))
   }
 
   /// The installed model the step should load (a compiled Core ML model or a folder of MLX

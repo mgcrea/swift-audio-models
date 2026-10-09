@@ -3,12 +3,12 @@ import Foundation
 import MLX
 
 /// HTDemucs through MLX on the GPU, over a whole song. It loads the one `.safetensors` file in
-/// an installed model folder, as `docs/models/htdemucs-6s-mlx/export.py` writes it.
+/// an installed model folder, as `Models/htdemucs-6s-mlx/export.py` writes it.
 ///
 /// Chosen over Core ML because, on macOS 27, Core ML's GPU path gives wrong stems whenever
 /// another process uses the GPU. MLX runs its own Metal kernels: it matched PyTorch at
 /// 101–121 dB on a whole song in 4.6 s on an M5 Max, bit-identical under GPU load
-/// (docs/spikes/2026-09-27-htdemucs-mlx).
+/// (pupitre/docs/spikes/2026-09-27-htdemucs-mlx).
 public final class MLXDemucsSeparator: StemSeparator, @unchecked Sendable {
   // @unchecked: the network and MLX's arrays are used by one `separate` call at a time.
   private let network: HTDemucsNetwork
@@ -26,6 +26,8 @@ public final class MLXDemucsSeparator: StemSeparator, @unchecked Sendable {
       throw SeparationError.unexpectedModel("\(candidates.count) weight files in its folder")
     }
     let (weights, metadata) = try loadArraysAndMetadata(url: file)
+    // "pupitre-htdemucs-mlx" is written inside the published weights: it names the format,
+    // not an app, and changing it here would reject every installed model.
     guard metadata["format"] == "pupitre-htdemucs-mlx", metadata["version"] == "1",
       metadata["samplerate"] == String(Int(StereoAudio.sampleRate)),
       let segment = metadata["segment"].flatMap(Int.init),

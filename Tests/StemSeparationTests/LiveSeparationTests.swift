@@ -6,8 +6,8 @@ import AudioModels
 @testable import StemSeparation
 
 /// Downloads the real Demucs weights (110 MB, cached between runs under ~/Library/Caches) and
-/// checks the MLX separator against PyTorch. Off unless PUPITRE_LIVE=1:
-/// `make test-models-live`.
+/// checks the MLX separator against PyTorch. Off unless AUDIO_MODELS_LIVE=1:
+/// `AUDIO_MODELS_LIVE=1 swift test --filter LiveSeparationTests`.
 // .serialized: the tests share the cache and call `installedDemucs()`, which installs into
 // it when nothing is cached yet. Run in parallel (Swift Testing's default), two installs of
 // the same entry each download 110 MB into a staging folder of their own, and the second to
@@ -15,14 +15,14 @@ import AudioModels
 // first install populates the cache and the second finds it already there.
 @Suite(
   "Live separation",
-  .enabled(if: ProcessInfo.processInfo.environment["PUPITRE_LIVE"] == "1"),
+  .enabled(if: ProcessInfo.processInfo.environment["AUDIO_MODELS_LIVE"] == "1"),
   .serialized,
   .timeLimit(.minutes(20)))
 struct LiveSeparationTests {
   init() { MLXTestSupport.metalLibrary }
 
   static let cache = ModelLocations(
-    root: URL.cachesDirectory.appending(path: "PupitreModelsLiveTest", directoryHint: .isDirectory))
+    root: URL.cachesDirectory.appending(path: "AudioModelsLiveTest", directoryHint: .isDirectory))
 
   private func installedDemucs() async throws -> (URL, ModelEntry) {
     let entry = ModelEntry.demucs6Stem

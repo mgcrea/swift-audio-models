@@ -30,7 +30,8 @@ public enum SeparationError: Error, Equatable, LocalizedError {
 
   public var errorDescription: String? {
     switch self {
-    case .unexpectedModel(let detail): "The separation model isn't what Pupitre expects: \(detail)."
+    case .unexpectedModel(let detail):
+      "The separation model isn't what this app expects: \(detail)."
     case .imprecise(let error):
       "The GPU isn't computing at the precision separation needs (relative error "
         + "\(error.formatted(.number.notation(.scientific).precision(.significantDigits(2))))), "
@@ -41,7 +42,7 @@ public enum SeparationError: Error, Equatable, LocalizedError {
 
 /// Loads the separator that runs `entry`, installed at `url`. Separation runs through MLX
 /// only: Core ML's GPU path gives wrong stems on macOS 27 whenever another process uses the
-/// GPU, and its CPU path is six times slower (docs/spikes/2026-09-25-htdemucs-coreml).
+/// GPU, and its CPU path is six times slower (pupitre/docs/spikes/2026-09-25-htdemucs-coreml).
 public func loadSeparator(for entry: ModelEntry, at url: URL) async throws -> any StemSeparator {
   guard entry.huggingFace?.format == .mlx else {
     throw SeparationError.unexpectedModel("separation models run through MLX only")

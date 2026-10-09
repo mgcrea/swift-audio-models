@@ -8,7 +8,7 @@ public enum MLXRuntime {
   /// On GPUs with neural accelerators (M5 and later), MLX runs float32 matrix products and
   /// attention as TF32 unless MLX_ENABLE_TF32 is 0. That is about 1e-3 relative error, and it
   /// costs Demucs most of its accuracy: 23 dB against PyTorch instead of 86 dB (see
-  /// docs/spikes/2026-09-27-htdemucs-mlx). MLX reads the variable once, at the process's
+  /// pupitre/docs/spikes/2026-09-27-htdemucs-mlx). MLX reads the variable once, at the process's
   /// first matrix product, so it must be set before any MLX work. The app calls `configure()`
   /// at launch, while no other thread can be reading the environment; every MLX entry point
   /// in this package calls `prepare()` too, which also checks the result.

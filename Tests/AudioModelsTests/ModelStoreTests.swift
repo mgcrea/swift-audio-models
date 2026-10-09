@@ -22,7 +22,7 @@ struct ModelStoreTests {
   ) -> ModelStore {
     ModelStore(
       installer: ModelInstaller(locations: locations, fetcher: fetcher, compiler: compiler),
-      registry: [a, b, planned], defaultIDs: defaultIDs, defaults: defaults)
+      registry: [a, b, planned], defaultIDs: defaultIDs, defaultsPrefix: "test.model", defaults: defaults)
   }
 
   private func fakeInstalled(_ entry: ModelEntry, revision: String? = nil) throws -> URL {
@@ -49,7 +49,7 @@ struct ModelStoreTests {
     let s = { () -> ModelStore in
       ModelStore(
         installer: ModelInstaller(locations: locations, fetcher: FakeFetcher.serving()),
-        registry: [mlx], defaultIDs: [:], defaults: defaults)
+        registry: [mlx], defaultIDs: [:], defaultsPrefix: "test.model", defaults: defaults)
     }
     let folder = locations.installed(for: "m", revision: old, format: .mlx)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -73,7 +73,7 @@ struct ModelStoreTests {
     let kept = try fakeInstalled(a)
     let stray = locations.root.appending(path: "notes.txt")
     try Data("keep".utf8).write(to: stray)
-    defaults.set("dropped", forKey: ModelStore.activeKey(.separate))
+    defaults.set("dropped", forKey: ModelStore.activeKey(.separate, prefix: "test.model"))
     let s = store()
     #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "dropped").path()))
     #expect(FileManager.default.fileExists(atPath: kept.path()))
@@ -110,7 +110,7 @@ struct ModelStoreTests {
       return
     }
     #expect(s.activeID(for: .separate) == "b")
-    #expect(defaults.string(forKey: ModelStore.activeKey(.separate)) == "b")
+    #expect(defaults.string(forKey: ModelStore.activeKey(.separate, prefix: "test.model")) == "b")
   }
 
   @Test func aSecondInstallDoesNotTakeOverTheActiveChoice() async throws {
@@ -220,7 +220,7 @@ struct ModelStoreTests {
   @Test func activeFallsBackToTheDefaultThenTheFirstInstalledThenNothing() throws {
     _ = try fakeInstalled(a)
     _ = try fakeInstalled(b)
-    defaults.set("b", forKey: ModelStore.activeKey(.separate))
+    defaults.set("b", forKey: ModelStore.activeKey(.separate, prefix: "test.model"))
     let s = store()
     #expect(s.activeID(for: .separate) == "b")
     s.uninstall(b)
@@ -339,7 +339,7 @@ struct ModelStoreTests {
       source: .bundled(resource: "Tiny"), license: .mit)
     let s = ModelStore(
       installer: ModelInstaller(locations: locations), registry: [bundled], defaultIDs: [:],
-      defaults: defaults, bundle: try #require(Bundle(url: bundleDir)))
+      defaultsPrefix: "test.model", defaults: defaults, bundle: try #require(Bundle(url: bundleDir)))
     guard case .ready = s.state(of: bundled) else {
       Issue.record("expected ready")
       return

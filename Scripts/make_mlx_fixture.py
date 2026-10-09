@@ -2,7 +2,7 @@
 htdemucs_6s's architecture (two sources, 8 channels, 3 transformer layers, 0.5 s segments),
 its weights exported exactly as the published model's are, and what PyTorch computes with it.
 
-- `model/weights.safetensors`: the export, by docs/models/htdemucs-6s-mlx/export.py, in a
+- `model/weights.safetensors`: the export, by Models/htdemucs-6s-mlx/export.py, in a
   folder of its own as an installed model is.
 - `reference.safetensors`:
   - `chunk` (2, 22050) and `chunk_out` (2, 2, 22050): one normalised segment through the
@@ -31,8 +31,8 @@ import torch
 from demucs.apply import apply_model
 from demucs.htdemucs import HTDemucs
 
-ROOT = Path(__file__).resolve().parents[5]
-sys.path.insert(0, str(ROOT / "docs/models/htdemucs-6s-mlx"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "Models/htdemucs-6s-mlx"))
 import export  # noqa: E402  (the published model's exporter)
 
 OUT = Path(__file__).resolve().parents[1] / "Tests/StemSeparationTests/Fixtures/mlx"

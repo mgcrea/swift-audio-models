@@ -20,12 +20,12 @@ public enum ModelInstallError: Error, Equatable, LocalizedError {
   public var errorDescription: String? {
     switch self {
     case .notDownloadable(let id):
-      "\(id) isn't a model Pupitre can download."
+      "\(id) isn't a model this app can download."
     case .network(let detail):
       "The download failed: \(detail). Check your connection and try again."
     case .fileMismatch(let path, let repo):
-      "\(path) from \(repo) isn't the file Pupitre expects. The repository may have changed; "
-        + "try again, or update Pupitre."
+      "\(path) from \(repo) isn't the file this app expects. The repository may have changed; "
+        + "try again, or update the app."
     case .diskFull:
       "There isn't enough disk space. Free up some space and try again."
     case .notEnoughSpace(let needed, let available):

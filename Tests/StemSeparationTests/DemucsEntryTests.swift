@@ -56,4 +56,12 @@ struct DemucsEntryTests {
     #expect(entry.license == .mit)
     #expect(entry.attribution?.contains("Meta Platforms") == true)
   }
+
+  @Test func separationErrorsNameNoApp() {
+    for error in [SeparationError.unexpectedModel("x"), .imprecise(0.01)] {
+      let text = error.errorDescription ?? ""
+      #expect(!text.contains("Pupitre"), "\(error)")
+      #expect(!text.contains("—"), "\(error)")
+    }
+  }
 }
