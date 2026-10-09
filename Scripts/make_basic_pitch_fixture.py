@@ -74,3 +74,21 @@ json.dump(
     open(OUT / "notes.json", "w"), indent=1,
 )
 print(f"{frames.shape[0]} frames, {len(rows)} notes, pitches {sorted({r[2] for r in rows})}")
+
+# Dense random activations: thousands of notes, most found by the melodia pass, so the
+# decoder's search for the loudest energy left is checked far beyond what the clip asks.
+rng = np.random.default_rng(4)
+n = 600
+dense_frames = (rng.random((n, 88)) ** 3).astype(np.float32)
+dense_frames[rng.random((n, 88)) < 0.5] = 0
+dense_onsets = (rng.random((n, 88)) ** 6).astype(np.float32)
+dense_frames.tofile(OUT / "dense-note.f32")
+dense_onsets.tofile(OUT / "dense-onset.f32")
+dense = nc.output_to_notes_polyphonic(
+    dense_frames.copy(), dense_onsets.copy(), onset_thresh=0.5, frame_thresh=0.3,
+    min_note_len=min_note_frames, infer_onsets=True, max_freq=None, min_freq=None,
+    melodia_trick=True,
+)
+dense_rows = sorted([int(s), int(e), int(p), float(a)] for s, e, p, a in dense)
+json.dump({"frameCount": n, "notes": dense_rows}, open(OUT / "dense-notes.json", "w"))
+print(f"dense: {n} frames, {len(dense_rows)} notes")

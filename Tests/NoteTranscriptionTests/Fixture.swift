@@ -23,6 +23,19 @@ enum BasicPitchFixture {
   static func frames() throws -> [Float] { try floats("note.f32") }
   static func onsets() throws -> [Float] { try floats("onset.f32") }
 
+  /// Dense random activations and Python's notes for them: [startFrame, endFrame, pitch,
+  /// amplitude], sorted.
+  struct Dense: Decodable {
+    let frameCount: Int
+    let notes: [[Double]]
+  }
+
+  static func dense() throws -> (Dense, frames: [Float], onsets: [Float]) {
+    let dense = try JSONDecoder().decode(
+      Dense.self, from: Data(contentsOf: folder.appending(path: "dense-notes.json")))
+    return (dense, try floats("dense-note.f32"), try floats("dense-onset.f32"))
+  }
+
   static func expected() throws -> Expected {
     try JSONDecoder().decode(
       Expected.self, from: Data(contentsOf: folder.appending(path: "notes.json")))
