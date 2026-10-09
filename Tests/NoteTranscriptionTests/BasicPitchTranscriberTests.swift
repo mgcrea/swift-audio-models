@@ -103,6 +103,35 @@ struct BasicPitchTranscriberTests {
     #expect(faint.allSatisfy { $0.end > $0.start && (21...108).contains($0.pitch) })
   }
 
+  /// Three seconds of a played C4, then twelve of hiss at -65 dBFS: the rest in a piano stem.
+  /// Basic Pitch scales each 2 s window to its own loudness, so it hears notes in the hiss, as
+  /// Python does. With a level floor, frames quieter than it give none, and the C4 stays.
+  @Test func aLevelFloorSilencesQuietPassages() async throws {
+    var state: UInt64 = 7
+    let samples = (0..<(15 * 22_050)).map { i -> Float in
+      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      let hiss = 1e-3 * (Float(state >> 40) / Float(1 << 24) * 2 - 1)
+      guard i < 3 * 22_050 else { return hiss }
+      let t = Double(i) / 22_050
+      let envelope = exp(-0.5 * t) * min(1, t / 0.005)
+      let tone = (0..<4).reduce(0.0) { sum, h in
+        sum + pow(0.6, Double(h)) * sin(2 * .pi * 261.63 * Double(h + 1) * t)
+      }
+      return Float(0.4 * envelope * tone) + hiss
+    }
+    let faithful = try await BasicPitchTranscriber(computeUnits: .cpuOnly)
+    let ghosts = try await faithful.transcribe(mono22k: samples) { _, _ in }.filter {
+      $0.start > 3.5
+    }
+    #expect(!ghosts.isEmpty, "Basic Pitch hears notes in hiss; if not, this test proves nothing")
+
+    let gated = try await BasicPitchTranscriber(
+      options: BasicPitchOptions(levelFloor: -50), computeUnits: .cpuOnly)
+    let notes = try await gated.transcribe(mono22k: samples) { _, _ in }
+    #expect(notes.filter { $0.start > 3.5 }.isEmpty, "\(notes)")
+    #expect(notes.contains { $0.pitch == 60 && $0.start < 0.1 }, "\(notes)")
+  }
+
   @Test func errorsNameNoApp() {
     for error in [TranscriptionError.unexpectedModel("x"), .unreadableAudio] {
       let text = error.errorDescription ?? ""

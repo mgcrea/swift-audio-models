@@ -36,7 +36,10 @@ public final class BasicPitchTranscriber: NoteTranscriber, @unchecked Sendable {
     mono22k samples: [Float], progress: @escaping @Sendable (Int, Int) -> Void
   ) async throws -> [TranscribedNote] {
     guard !samples.isEmpty else { return [] }
-    let output = try activations(mono22k: samples, progress: progress)
+    var output = try activations(mono22k: samples, progress: progress)
+    if let floor = options.levelFloor {
+      output = BasicPitchDecoding.gated(output, samples: samples, floor: floor)
+    }
     return BasicPitchDecoding.notes(output, options: options)
   }
 

@@ -34,12 +34,20 @@ public struct BasicPitchOptions: Sendable, Equatable {
   /// Notes shorter than this, in seconds, are dropped.
   public var minimumNoteLength: Double
 
+  /// Off by default, as in basic-pitch. When set, in dBFS: frames where the audio around them
+  /// is quieter than this give no notes. The model scales each 2 s window to its own loudness,
+  /// so it hears notes in near silence, such as the rests in a separated stem; -50 keeps them
+  /// out and leaves anything played.
+  public var levelFloor: Double?
+
   public init(
-    onsetThreshold: Double = 0.5, frameThreshold: Double = 0.3, minimumNoteLength: Double = 0.080
+    onsetThreshold: Double = 0.5, frameThreshold: Double = 0.3, minimumNoteLength: Double = 0.080,
+    levelFloor: Double? = nil
   ) {
     self.onsetThreshold = onsetThreshold
     self.frameThreshold = frameThreshold
     self.minimumNoteLength = minimumNoteLength
+    self.levelFloor = levelFloor
   }
 
   public static let `default` = BasicPitchOptions()

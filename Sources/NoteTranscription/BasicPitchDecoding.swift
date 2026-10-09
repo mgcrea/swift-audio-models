@@ -47,6 +47,34 @@ enum BasicPitchDecoding {
     return original - windowOffset * (Double(frame) / Double(framesPerWindow)).rounded(.down)
   }
 
+  /// Zeroes the frames whose audio is quieter than `floor` dBFS: the RMS of 2048 samples
+  /// (93 ms) centred on each frame's time. Not in basic-pitch: `BasicPitchOptions.levelFloor`.
+  static func gated(_ output: BasicPitchOutput, samples: [Float], floor: Double)
+    -> BasicPitchOutput
+  {
+    let threshold = Float(pow(10, floor / 20))
+    let half = 1024
+    var frames = output.frames
+    var onsets = output.onsets
+    for t in 0..<output.frameCount {
+      let centre = Int((time(ofFrame: t) * Double(sampleRate)).rounded())
+      let lower = max(0, centre - half)
+      let upper = min(samples.count, centre + half)
+      var rms: Float = 0
+      if upper > lower {
+        samples.withUnsafeBufferPointer {
+          vDSP_rmsqv($0.baseAddress! + lower, 1, &rms, vDSP_Length(upper - lower))
+        }
+      }
+      guard rms < threshold else { continue }
+      for f in 0..<keys {
+        frames[t * keys + f] = 0
+        onsets[t * keys + f] = 0
+      }
+    }
+    return BasicPitchOutput(frameCount: output.frameCount, frames: frames, onsets: onsets)
+  }
+
   static func notes(_ output: BasicPitchOutput, options: BasicPitchOptions) -> [TranscribedNote] {
     frameNotes(
       frames: output.frames, onsets: output.onsets, frameCount: output.frameCount,
