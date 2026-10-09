@@ -13,6 +13,10 @@ import PackageDescription
 // weights. mlx-swift is pinned exactly: the separator relies on MLX_ENABLE_TF32, an
 // environment variable internal to MLX (see MLXRuntime.swift).
 //
+// `NoteTranscription` is Spotify's Basic Pitch (Apache 2.0): audio to notes. Its Core ML
+// package, 272 KB, ships inside the target and compiles on first use, so nothing downloads;
+// its post-processing is basic-pitch's note_creation.py in Swift. Apple frameworks only.
+//
 // SwiftPM resolves every dependency of a package, so an app that links only AudioModels
 // still fetches mlx-swift once. Nothing it does not link is built into it.
 let package = Package(
@@ -21,6 +25,7 @@ let package = Package(
   products: [
     .library(name: "AudioModels", targets: ["AudioModels"]),
     .library(name: "StemSeparation", targets: ["StemSeparation"]),
+    .library(name: "NoteTranscription", targets: ["NoteTranscription"]),
   ],
   dependencies: [
     .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6")
@@ -30,9 +35,18 @@ let package = Package(
     .target(
       name: "StemSeparation",
       dependencies: ["AudioModels", .product(name: "MLX", package: "mlx-swift")]),
+    .target(
+      name: "NoteTranscription", dependencies: ["AudioModels"],
+      resources: [
+        .copy("Resources/nmp.mlpackage"), .copy("Resources/BasicPitch-LICENSE.txt"),
+        .copy("Resources/BasicPitch-NOTICE.txt"),
+      ]),
     .testTarget(name: "AudioModelsTests", dependencies: ["AudioModels"]),
     .testTarget(
       name: "StemSeparationTests", dependencies: ["AudioModels", "StemSeparation"],
+      resources: [.copy("Fixtures")]),
+    .testTarget(
+      name: "NoteTranscriptionTests", dependencies: ["AudioModels", "NoteTranscription"],
       resources: [.copy("Fixtures")]),
   ]
 )

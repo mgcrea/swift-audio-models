@@ -9,3 +9,7 @@ Tests/StemSeparationTests/Fixtures/live/*.wav filter=lfs diff=lfs merge=lfs -tex
 # 4 MB. Not LFS, because `swift test` reads it on every run; binary, said outright, so no text
 # rule touches its bytes.
 Tests/StemSeparationTests/Fixtures/mlx/**/*.safetensors binary
+# Basic Pitch's Core ML package, Spotify's bytes: binary, so no text rule touches them.
+Sources/NoteTranscription/Resources/nmp.mlpackage/** binary
+# NoteTranscription's fixture: raw little-endian float32 arrays.
+Tests/NoteTranscriptionTests/Fixtures/**/*.f32 binary
