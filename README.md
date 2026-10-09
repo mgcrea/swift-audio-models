@@ -7,13 +7,14 @@ Cadence. Private.
 | ---------------- | -------------------------------------------------------------------------- |
 | `AudioModels`    | A model entry pinned to a Hugging Face commit with every file's size and SHA-256; the installer that checks them; the observable store an app's Models pane reads; `StereoAudio` and decoding any audio file into it. Foundation, CryptoKit, Core ML, AVFoundation. |
 | `StemSeparation` | HTDemucs (Meta, MIT) on MLX, a network written in Swift: a song into drums, bass, other, vocals, guitar and piano. `ModelEntry.demucs6Stem` pins its weights. Depends on mlx-swift, pinned exactly. |
+| `NoteTranscription` | Spotify's Basic Pitch (Apache 2.0): audio to notes. Its Core ML model (272 KB) ships inside the package and compiles on first use; its post-processing is basic-pitch's in Swift, checked against Python. `ModelEntry.basicPitch` lists it, built in. Apple frameworks only. |
 
 Each app keeps its own registry (which entries its Settings list, which is the default per
 step), its own models folder (`ModelLocations.applicationSupport("<App>")`) and its own
 defaults prefix. A model id and an app's folder name never change: either change orphans
 installed models.
 
-Planned: `NoteTranscription` (Basic Pitch, Core ML) and `SpeechTranscription` (from Cadence).
+Planned: `SpeechTranscription` (from Cadence).
 The design is Pochette's `docs/superpowers/specs/2026-10-09-audio-models-design.md`.
 
 ## Tests
@@ -28,6 +29,9 @@ Its clip and reference stems are in Git LFS and are not fetched by default (`.lf
 an app resolving this package never downloads them. Fetch them before the live suite:
 
     git lfs pull --include="Tests/StemSeparationTests/Fixtures/live/*" --exclude=""
+
+NoteTranscription's tests run the real model offline, on a fixture basic-pitch's own
+Python made (`Scripts/make_basic_pitch_fixture.py`).
 
 `Scripts/` regenerates the fixtures; `Models/` holds each published model's conversion and
 how to add one.
