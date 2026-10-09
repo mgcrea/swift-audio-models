@@ -24,7 +24,10 @@ The live suite downloads the real Demucs weights (110 MB, cached in
 
     AUDIO_MODELS_LIVE=1 swift test --filter LiveSeparationTests
 
-Its clip and reference stems are in Git LFS: run `git lfs pull` after cloning.
+Its clip and reference stems are in Git LFS and are not fetched by default (`.lfsconfig`), so
+an app resolving this package never downloads them. Fetch them before the live suite:
+
+    git lfs pull --include="Tests/StemSeparationTests/Fixtures/live/*" --exclude=""
 
 `Scripts/` regenerates the fixtures; `Models/` holds each published model's conversion and
 how to add one.
