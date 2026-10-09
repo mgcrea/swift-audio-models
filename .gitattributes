@@ -4,3 +4,8 @@
 # (AUDIO_MODELS_LIVE=1). A clone without `git lfs pull` gets pointers, and that suite fails on
 # them; every other test runs without.
 Tests/StemSeparationTests/Fixtures/live/*.wav filter=lfs diff=lfs merge=lfs -text
+
+# The MLX network's offline fixture: a tiny model's weights and PyTorch's output for it, about
+# 4 MB. Not LFS, because `swift test` reads it on every run; binary, said outright, so no text
+# rule touches its bytes.
+Tests/StemSeparationTests/Fixtures/mlx/**/*.safetensors binary
