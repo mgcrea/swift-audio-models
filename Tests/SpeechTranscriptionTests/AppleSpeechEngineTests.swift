@@ -1,0 +1,106 @@
+import CoreMedia
+import Foundation
+import Speech
+import Testing
+
+@testable import SpeechTranscription
+
+@Suite("Apple Speech, offline")
+struct AppleSpeechEngineTests {
+  private func timed(_ text: String, _ start: Double, _ end: Double) -> AttributedString {
+    var run = AttributedString(text)
+    run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = CMTimeRange(
+      start: CMTime(seconds: start, preferredTimescale: 600),
+      end: CMTime(seconds: end, preferredTimescale: 600))
+    return run
+  }
+
+  /// A run's span is shared out by character count: "Il" gets 2/7 of a second, "était" 5/7.
+  @Test func aRunIsSharedOutByCharacters() throws {
+    let words = AppleSpeechEngine.words(in: timed("Il était ", 1, 2))
+    #expect(words.map(\.text) == ["Il", "était"])
+    #expect(abs(words[0].start - 1) < 1e-9)
+    #expect(abs(words[0].end - (1 + 2.0 / 7)) < 1e-9)
+    #expect(abs(words[1].start - words[0].end) < 1e-9)
+    #expect(abs(words[1].end - 2) < 1e-9)
+  }
+
+  @Test func runsFollowEachOther() {
+    let words = AppleSpeechEngine.words(in: timed("une ", 2, 2.5) + timed("fois", 2.5, 3))
+    #expect(words.map(\.text) == ["une", "fois"])
+    #expect(words.map(\.end) == [2.5, 3])
+  }
+
+  @Test func runsWithoutTimeOrTextGiveNoWords() {
+    let untimed = AttributedString("sans temps")
+    let blank = timed("   ", 0, 1)
+    #expect(AppleSpeechEngine.words(in: untimed + blank).isEmpty)
+  }
+
+  private let supported = ["fr_BE", "fr_CA", "fr_FR", "en_GB", "en_US", "de_DE"].map {
+    Locale(identifier: $0)
+  }
+
+  private func resolved(_ identifier: String, among list: [Locale]? = nil) -> String? {
+    AppleSpeechEngine.resolve(Locale(identifier: identifier), among: list ?? supported)?
+      .identifier(.bcp47)
+  }
+
+  @Test func anOfferedLocaleIsKept() {
+    #expect(resolved("fr-CA") == "fr-CA")
+    #expect(resolved("fr_CA") == "fr-CA")
+  }
+
+  @Test func aBareLanguagePicksItsHomeRegion() {
+    #expect(resolved("fr") == "fr-FR")
+    #expect(resolved("en") == "en-US")
+  }
+
+  @Test func anUnofferedRegionFallsBackToTheHomeRegion() {
+    #expect(resolved("fr-CH") == "fr-FR")
+  }
+
+  @Test func anUnofferedLanguageFallsBackToEnglish() {
+    #expect(resolved("ja") == "en-US")
+  }
+
+  @Test func noEnglishAndNoMatchIsNothing() {
+    #expect(resolved("ja", among: [Locale(identifier: "de_DE")]) == nil)
+  }
+
+  @Test func aSameLanguageLocaleStandsInWhenTheHomeRegionIsMissing() {
+    #expect(resolved("fr", among: [Locale(identifier: "fr_CA")]) == "fr-CA")
+  }
+
+  @Test func samplesAreRefused() async {
+    let engine = AppleSpeechEngine()
+    await #expect(throws: AppleSpeechError.requiresFileInput) {
+      _ = try await engine.transcribe(
+        TranscriptionRequest(audio: .samples([0, 0, 0], sampleRate: 16_000)))
+    }
+  }
+
+  @Test func aFileThatIsNotAudioFailsBeforeSpeech() async throws {
+    let url = FileManager.default.temporaryDirectory
+      .appending(path: "not-audio-\(UUID().uuidString).wav")
+    try Data("not audio at all".utf8).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let engine = AppleSpeechEngine()
+    await #expect(throws: AppleSpeechError.unreadable(url.lastPathComponent)) {
+      _ = try await engine.transcribe(TranscriptionRequest(audio: .file(url), languageHint: "fr"))
+    }
+  }
+
+  @Test func errorsNameNoAppAndNoOtherEngine() {
+    let errors: [AppleSpeechError] = [
+      .requiresFileInput, .unreadable("story.mp3"), .noSupportedLocale("fr-CH"),
+    ]
+    for error in errors {
+      let text = error.errorDescription ?? ""
+      #expect(!text.isEmpty)
+      for name in ["Pochette", "Pupitre", "Cadence", "Parakeet", "Whisper", "—"] {
+        #expect(!text.contains(name), "\(error) mentions \(name)")
+      }
+    }
+  }
+}

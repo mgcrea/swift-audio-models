@@ -1,0 +1,213 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import Speech
+
+/// Apple's on-device speech recognition, `SpeechAnalyzer` with `SpeechTranscriber`, built
+/// into macOS 26.
+///
+/// Nothing to download but each language's assets, which the system installs on first use
+/// (`AssetInventory`) and shares with every app on the Mac: nothing here reports their size
+/// or removes them. Copied from Cadence's CadenceEngines at 824d462, where it is the default
+/// engine.
+public actor AppleSpeechEngine: TranscriptionEngine {
+  public nonisolated let descriptor: EngineDescriptor
+
+  /// Only for a request that names no language. The language a run uses comes from the
+  /// request, because one engine serves many runs and binding a locale to it would give the
+  /// second run the first one's language.
+  private let fallbackLocale: Locale
+
+  public init(descriptor: EngineDescriptor = .appleSpeech, locale: Locale = .current) {
+    self.descriptor = descriptor
+    self.fallbackLocale = locale
+  }
+
+  /// The languages the system can transcribe, installed or not.
+  public static func supportedLanguages() async -> Set<LanguageCode> {
+    Set(await SpeechTranscriber.supportedLocales.compactMap(Self.language(of:)))
+  }
+
+  /// The languages whose assets are on this Mac.
+  public static func installedLanguages() async -> Set<LanguageCode> {
+    Set(await SpeechTranscriber.installedLocales.compactMap(Self.language(of:)))
+  }
+
+  /// Downloads a language's assets now rather than on its first run.
+  public static func installAssets(for language: LanguageCode) async throws {
+    let transcriber = makeTranscriber(
+      for: try await resolveLocale(Locale(identifier: language.rawValue)))
+    try await install(transcriber)
+  }
+
+  public func prepare() async throws {
+    try await Self.install(Self.makeTranscriber(for: try await Self.resolveLocale(fallbackLocale)))
+  }
+
+  public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionOutput {
+    guard let url = request.audio.fileURL else { throw AppleSpeechError.requiresFileInput }
+    let started = Date()
+
+    // Opened before anything reaches the speech assets: a file that isn't audio fails here,
+    // the same way online or off.
+    let file: AVAudioFile
+    do {
+      file = try AVAudioFile(forReading: url)
+    } catch {
+      throw AppleSpeechError.unreadable(url.lastPathComponent)
+    }
+    let rate = file.processingFormat.sampleRate
+    let duration = rate > 0 ? Double(file.length) / rate : 0
+
+    // A transcriber takes its locale at construction and never changes it, so each run
+    // builds one for the request's language.
+    let resolved = try await Self.resolveLocale(
+      request.languageHint.map {
+        Locale(identifier: $0.rawValue)
+      } ?? fallbackLocale)
+    let transcriber = Self.makeTranscriber(for: resolved)
+    try await Self.install(transcriber)
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+
+    // Results arrive while the file is read, so the consumer runs before the file goes in:
+    // collecting afterwards would race the analyzer's end and lose the transcript's tail.
+    let progress = request.progress
+    let collector = Task {
+      var words = [TimedWord]()
+      var segments = [TimedWord]()
+      var text = ""
+      for try await result in transcriber.results where result.isFinal {
+        let run = result.text
+        text += String(run.characters)
+        segments.append(
+          TimedWord(
+            text: String(run.characters), start: result.range.start.seconds,
+            end: result.range.end.seconds))
+        words.append(contentsOf: Self.words(in: run))
+        if duration > 0 { progress(result.range.end.seconds / duration) }
+      }
+      return (text, words, segments)
+    }
+
+    do {
+      try await withTaskCancellationHandler {
+        try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+      } onCancel: {
+        collector.cancel()
+        Task { await analyzer.cancelAndFinishNow() }
+      }
+      try Task.checkCancellation()
+    } catch {
+      collector.cancel()
+      await analyzer.cancelAndFinishNow()
+      throw Task.isCancelled ? CancellationError() : error
+    }
+
+    let (text, words, segments) = try await collector.value
+    try Task.checkCancellation()
+    progress(1)
+
+    return TranscriptionOutput(
+      text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+      words: words,
+      segments: segments,
+      audioDuration: duration,
+      processingTime: Date().timeIntervalSince(started),
+      // What it ran in, not what was asked: this engine can't detect, and a run that fell
+      // back to English must not be labelled French.
+      detectedLanguage: Self.language(of: resolved) ?? .english,
+      descriptor: descriptor)
+  }
+
+  // MARK: - Locales
+
+  private static func language(of locale: Locale) -> LanguageCode? {
+    locale.language.languageCode.map { LanguageCode($0.identifier) }
+  }
+
+  private static func resolveLocale(_ requested: Locale) async throws -> Locale {
+    guard let locale = resolve(requested, among: await SpeechTranscriber.supportedLocales)
+    else { throw AppleSpeechError.noSupportedLocale(requested.identifier(.bcp47)) }
+    return locale
+  }
+
+  /// The locale a request runs in: the one asked for when the system offers it; else the
+  /// same language in its likely region (French in France for "fr" or "fr-CH"), else any
+  /// locale of that language; else English the same way. Nil only when there is no English.
+  static func resolve(_ requested: Locale, among supported: [Locale]) -> Locale? {
+    let wanted = requested.identifier(.bcp47)
+    if let exact = supported.first(where: { $0.identifier(.bcp47) == wanted }) { return exact }
+    return closest(to: requested.language, among: supported)
+      ?? closest(to: Locale.Language(identifier: "en"), among: supported)
+  }
+
+  private static func closest(to language: Locale.Language, among supported: [Locale])
+    -> Locale?
+  {
+    guard let code = language.languageCode else { return nil }
+    let same = supported.filter { $0.language.languageCode == code }
+    // From the bare language: "fr-CH" maximizes to fr-Latn-CH, which is the region not on
+    // offer; "fr" maximizes to fr-Latn-FR.
+    let home = Locale.Language(
+      identifier: Locale.Language(identifier: code.identifier)
+        .maximalIdentifier
+    ).region
+    return same.first { $0.region == home } ?? same.first
+  }
+
+  // MARK: - Transcriber
+
+  private static func makeTranscriber(for locale: Locale) -> SpeechTranscriber {
+    // `.audioTimeRange` is what gives the words their times.
+    SpeechTranscriber(
+      locale: locale, transcriptionOptions: [], reportingOptions: [],
+      attributeOptions: [.audioTimeRange])
+  }
+
+  private static func install(_ transcriber: SpeechTranscriber) async throws {
+    if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+      try await request.downloadAndInstall()
+    }
+  }
+
+  /// Words from a result's runs.
+  ///
+  /// The engine times each run, and a run is usually a word but not always, so runs are split
+  /// on whitespace and their span shared out by character count: an approximation, and far
+  /// better than giving a whole phrase one instant.
+  static func words(in run: AttributedString) -> [TimedWord] {
+    var words = [TimedWord]()
+    for element in run.runs {
+      guard let range = element.audioTimeRange else { continue }
+      let pieces = String(run[element.range].characters)
+        .split(whereSeparator: \.isWhitespace).map(String.init)
+      guard !pieces.isEmpty else { continue }
+
+      let start = range.start.seconds
+      let span = max(0, range.end.seconds - start)
+      let characters = pieces.reduce(0) { $0 + $1.count }
+      var cursor = start
+      for piece in pieces {
+        let share = characters > 0 ? span * Double(piece.count) / Double(characters) : 0
+        words.append(TimedWord(text: piece, start: cursor, end: cursor + share))
+        cursor += share
+      }
+    }
+    return words
+  }
+}
+
+public enum AppleSpeechError: Error, LocalizedError, Equatable {
+  case requiresFileInput
+  case unreadable(String)
+  case noSupportedLocale(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .requiresFileInput: "Apple Speech reads audio from a file."
+    case .unreadable(let name): "“\(name)” couldn't be read as audio."
+    case .noSupportedLocale(let identifier): "macOS can't transcribe \(identifier)."
+    }
+  }
+}
