@@ -17,6 +17,12 @@ import PackageDescription
 // package, 272 KB, ships inside the target and compiles on first use, so nothing downloads;
 // its post-processing is basic-pitch's note_creation.py in Swift. Apple frameworks only.
 //
+// `SpeechTranscription` is speech to text behind one protocol, with Apple's on-device speech
+// recognition as its engine: nothing downloads but each language's assets, which macOS
+// installs on first use and shares with every app. Copied from Cadence's CadenceEngines at
+// 824d462, without diarization. Apple frameworks only, and no AudioModels: there is no model
+// file to pin.
+//
 // SwiftPM resolves every dependency of a package, so an app that links only AudioModels
 // still fetches mlx-swift once. Nothing it does not link is built into it.
 let package = Package(
@@ -26,6 +32,7 @@ let package = Package(
     .library(name: "AudioModels", targets: ["AudioModels"]),
     .library(name: "StemSeparation", targets: ["StemSeparation"]),
     .library(name: "NoteTranscription", targets: ["NoteTranscription"]),
+    .library(name: "SpeechTranscription", targets: ["SpeechTranscription"]),
   ],
   dependencies: [
     .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6")
@@ -41,6 +48,7 @@ let package = Package(
         .copy("Resources/nmp.mlpackage"), .copy("Resources/BasicPitch-LICENSE.txt"),
         .copy("Resources/BasicPitch-NOTICE.txt"),
       ]),
+    .target(name: "SpeechTranscription"),
     .testTarget(name: "AudioModelsTests", dependencies: ["AudioModels"]),
     .testTarget(
       name: "StemSeparationTests", dependencies: ["AudioModels", "StemSeparation"],
@@ -48,5 +56,6 @@ let package = Package(
     .testTarget(
       name: "NoteTranscriptionTests", dependencies: ["AudioModels", "NoteTranscription"],
       resources: [.copy("Fixtures")]),
+    .testTarget(name: "SpeechTranscriptionTests", dependencies: ["SpeechTranscription"]),
   ]
 )
