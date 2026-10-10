@@ -8,14 +8,16 @@ Cadence. Private.
 | `AudioModels`    | A model entry pinned to a Hugging Face commit with every file's size and SHA-256; the installer that checks them; the observable store an app's Models pane reads; `StereoAudio` and decoding any audio file into it. Foundation, CryptoKit, Core ML, AVFoundation. |
 | `StemSeparation` | HTDemucs (Meta, MIT) on MLX, a network written in Swift: a song into drums, bass, other, vocals, guitar and piano. `ModelEntry.demucs6Stem` pins its weights. Depends on mlx-swift, pinned exactly. |
 | `NoteTranscription` | Spotify's Basic Pitch (Apache 2.0): audio to notes. Its Core ML model (272 KB) ships inside the package and compiles on first use; its post-processing is basic-pitch's in Swift, checked against Python. `ModelEntry.basicPitch` lists it, built in. Apple frameworks only. |
+| `SpeechTranscription` | Speech to text behind one protocol (`TranscriptionEngine`), with Apple's on-device recognition (`AppleSpeechEngine`) as its engine: words and segments with times, in the language asked for. Nothing downloads but each language's assets, which macOS installs on first use and shares between apps. Copied from Cadence's CadenceEngines; Apple frameworks only. |
 
 Each app keeps its own registry (which entries its Settings list, which is the default per
 step), its own models folder (`ModelLocations.applicationSupport("<App>")`) and its own
 defaults prefix. A model id and an app's folder name never change: either change orphans
 installed models.
 
-Planned: `SpeechTranscription` (from Cadence).
-The design is Pochette's `docs/superpowers/specs/2026-10-09-audio-models-design.md`.
+The design is Pochette's `docs/superpowers/specs/2026-10-09-audio-models-design.md`. Whisper
+and Parakeet, Cadence's other engines, join `SpeechTranscription` when an app needs them from
+here: Pochette's `docs/superpowers/specs/2026-10-11-speech-transcription-design.md`.
 
 ## Tests
 
@@ -32,6 +34,9 @@ an app resolving this package never downloads them. Fetch them before the live s
 
 NoteTranscription's tests run the real model offline, on a fixture basic-pitch's own
 Python made (`Scripts/make_basic_pitch_fixture.py`).
+
+SpeechTranscription's offline tests need no speech assets. Its live tests run the real engine
+on speech `say` makes: `AUDIO_MODELS_LIVE=1 swift test --filter LiveSpeechTests`.
 
 `Scripts/` regenerates the fixtures; `Models/` holds each published model's conversion and
 how to add one.

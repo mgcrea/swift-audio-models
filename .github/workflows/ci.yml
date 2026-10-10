@@ -8,7 +8,8 @@ on:
 jobs:
   # AudioModels and NoteTranscription: Core ML runs on the CPU there. StemSeparationTests run
   # MLX on the GPU, which GitHub's virtualised macOS runners are not relied on for; they run
-  # locally with `swift test`.
+  # locally with `swift test`. SpeechTranscriptionTests run offline there; their live suite is
+  # off without AUDIO_MODELS_LIVE.
   test:
     runs-on: macos-latest
     steps:
@@ -16,7 +17,7 @@ jobs:
       - name: Show toolchain
         run: swift --version
       - name: Test
-        run: swift test --filter "AudioModelsTests|NoteTranscriptionTests"
+        run: swift test --filter "AudioModelsTests|NoteTranscriptionTests|SpeechTranscriptionTests"
 
   # A gate rather than a suggestion: --strict turns every lint finding into a failure.
   lint:
