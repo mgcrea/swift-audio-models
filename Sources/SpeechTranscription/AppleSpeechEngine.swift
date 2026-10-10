@@ -33,10 +33,15 @@ public actor AppleSpeechEngine: TranscriptionEngine {
     Set(await SpeechTranscriber.installedLocales.compactMap(Self.language(of:)))
   }
 
-  /// Downloads a language's assets now rather than on its first run.
-  public static func installAssets(for language: LanguageCode) async throws {
+  /// Downloads a language's assets now rather than on its first run, reporting the
+  /// download; an installed language reports 1 at once. Cancelling the task stops the
+  /// download.
+  public static func installAssets(
+    for language: LanguageCode, progress: ProgressSink = .ignore
+  ) async throws {
     _ = try await installedTranscriber(
-      for: try await resolveLocale(Locale(identifier: language.rawValue)))
+      for: try await resolveLocale(Locale(identifier: language.rawValue)), progress: progress)
+    progress(1)
   }
 
   public func prepare() async throws {
@@ -61,9 +66,7 @@ public actor AppleSpeechEngine: TranscriptionEngine {
     // A transcriber takes its locale at construction and never changes it, so each run
     // builds one for the request's language.
     let resolved = try await Self.resolveLocale(
-      request.languageHint.map {
-        Locale(identifier: $0.rawValue)
-      } ?? fallbackLocale)
+      Self.requestedLocale(hint: request.languageHint, fallback: fallbackLocale))
     let transcriber = try await Self.installedTranscriber(for: resolved)
     let analyzer = SpeechAnalyzer(modules: [transcriber])
 
@@ -97,9 +100,17 @@ public actor AppleSpeechEngine: TranscriptionEngine {
       }
       try Task.checkCancellation()
     } catch {
-      collector.cancel()
+      let cancelled = Task.isCancelled
       await analyzer.cancelAndFinishNow()
-      throw Task.isCancelled ? CancellationError() : error
+      var collected: (any Error)?
+      if cancelled {
+        collector.cancel()
+      } else {
+        // Not a Stop: a module that fails makes the analyzer's waiting methods throw
+        // `CancellationError`, and its own error is in the results the collector reads.
+        do { _ = try await collector.value } catch { collected = error }
+      }
+      throw Self.reported(error, cancelled: cancelled, collected: collected)
     }
 
     let (text, words, segments) = try await collector.value
@@ -118,7 +129,29 @@ public actor AppleSpeechEngine: TranscriptionEngine {
       descriptor: descriptor)
   }
 
+  /// The error a failed run reports: `CancellationError` only for a real cancel, so a caller
+  /// can tell Stop from a failure; else the results' own error over the analyzer's
+  /// `CancellationError`, which stands for it (Apple's "SpeechAnalyzer: Respond to errors").
+  static func reported(_ thrown: any Error, cancelled: Bool, collected: (any Error)?)
+    -> any Error
+  {
+    if cancelled { return CancellationError() }
+    if thrown is CancellationError, let collected, !(collected is CancellationError) {
+      return collected
+    }
+    return thrown
+  }
+
   // MARK: - Locales
+
+  /// The locale a request asks for: the Mac's own when the hint is its language, so a Mac
+  /// set to Taiwan, Portugal or Quebec keeps its region; the bare language otherwise, which
+  /// `resolve` takes to the language's home; the Mac's with no hint.
+  static func requestedLocale(hint: LanguageCode?, fallback: Locale) -> Locale {
+    guard let hint else { return fallback }
+    if fallback.language.languageCode?.identifier == hint.rawValue { return fallback }
+    return Locale(identifier: hint.rawValue)
+  }
 
   private static func language(of locale: Locale) -> LanguageCode? {
     locale.language.languageCode.map { LanguageCode($0.identifier) }
@@ -165,7 +198,9 @@ public actor AppleSpeechEngine: TranscriptionEngine {
 
   /// A transcriber for `locale`, its assets installed, room made for it among the locales
   /// this app holds.
-  private static func installedTranscriber(for locale: Locale) async throws -> SpeechTranscriber {
+  private static func installedTranscriber(
+    for locale: Locale, progress: ProgressSink = .ignore
+  ) async throws -> SpeechTranscriber {
     for held in localesToRelease(
       reserved: await AssetInventory.reservedLocales, for: locale,
       maximum: AssetInventory.maximumReservedLocales)
@@ -174,7 +209,17 @@ public actor AppleSpeechEngine: TranscriptionEngine {
     }
     let transcriber = makeTranscriber(for: locale)
     if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-      try await request.downloadAndInstall()
+      let observation = request.progress.observe(\.fractionCompleted) { reported, _ in
+        progress(reported.fractionCompleted)
+      }
+      defer { observation.invalidate() }
+      // Stop during a first download must not wait for it to end.
+      try await withTaskCancellationHandler {
+        try await request.downloadAndInstall()
+      } onCancel: {
+        request.progress.cancel()
+      }
+      try Task.checkCancellation()
     }
     return transcriber
   }

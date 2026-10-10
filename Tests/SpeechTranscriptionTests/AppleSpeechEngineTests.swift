@@ -97,6 +97,46 @@ struct AppleSpeechEngineTests {
     #expect(freed(["en_US", "de_DE", "es_ES", "it_IT"], for: "fr_FR") == ["en-US", "de-DE"])
   }
 
+  /// A hint names a language; the Mac's own region wins for its own language, so a Mac set
+  /// to Taiwan gets Traditional Chinese for "zh", and any other Mac the language's home.
+  @Test func theMacsRegionWinsForItsOwnLanguage() {
+    func requested(_ hint: LanguageCode?, _ mac: String) -> String {
+      AppleSpeechEngine.requestedLocale(hint: hint, fallback: Locale(identifier: mac))
+        .identifier(.bcp47)
+    }
+    #expect(requested("zh", "zh_TW") == "zh-TW")
+    #expect(requested("pt", "pt_PT") == "pt-PT")
+    #expect(requested("fr", "en_US") == "fr")
+    #expect(requested(nil, "fr_CA") == "fr-CA")
+    #expect(
+      AppleSpeechEngine.resolve(
+        Locale(identifier: requested("zh", "zh_TW")),
+        among: ["zh_CN", "zh_TW", "en_US"].map { Locale(identifier: $0) })?.identifier(.bcp47)
+        == "zh-TW")
+  }
+
+  private struct Failed: Error, Equatable {}
+
+  /// The analyzer may throw `CancellationError` from its waiting methods when a module fails;
+  /// the module's own error is the one a run reports, and only a real cancel reads as Stop.
+  @Test func aModulesErrorIsReportedOverTheAnalyzersCancellation() {
+    let error = AppleSpeechEngine.reported(
+      CancellationError(), cancelled: false, collected: Failed())
+    #expect(error is Failed)
+  }
+
+  @Test func aRealCancelIsReportedAsCancellation() {
+    #expect(
+      AppleSpeechEngine.reported(Failed(), cancelled: true, collected: nil) is CancellationError)
+  }
+
+  @Test func anErrorOfItsOwnIsReportedAsItIs() {
+    #expect(AppleSpeechEngine.reported(Failed(), cancelled: false, collected: nil) is Failed)
+    #expect(
+      AppleSpeechEngine.reported(CancellationError(), cancelled: false, collected: nil)
+        is CancellationError)
+  }
+
   @Test func samplesAreRefused() async {
     let engine = AppleSpeechEngine()
     await #expect(throws: AppleSpeechError.requiresFileInput) {
