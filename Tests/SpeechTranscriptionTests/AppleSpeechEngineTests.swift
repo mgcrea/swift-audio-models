@@ -72,6 +72,31 @@ struct AppleSpeechEngineTests {
     #expect(resolved("fr", among: [Locale(identifier: "fr_CA")]) == "fr-CA")
   }
 
+  /// macOS lets an app hold a few speech locales at once and refuses the next one: a run
+  /// in a new language frees the oldest first, and only when it has to.
+  private func freed(_ reserved: [String], for wanted: String, maximum: Int = 3) -> [String] {
+    AppleSpeechEngine.localesToRelease(
+      reserved: reserved.map { Locale(identifier: $0) }, for: Locale(identifier: wanted),
+      maximum: maximum
+    ).map { $0.identifier(.bcp47) }
+  }
+
+  @Test func nothingIsFreedUnderTheLimit() {
+    #expect(freed(["en_US", "de_DE"], for: "fr_FR").isEmpty)
+  }
+
+  @Test func nothingIsFreedForALocaleAlreadyHeld() {
+    #expect(freed(["en_US", "de_DE", "fr_FR"], for: "fr-FR").isEmpty)
+  }
+
+  @Test func theOldestIsFreedAtTheLimit() {
+    #expect(freed(["en_US", "de_DE", "es_ES"], for: "fr_FR") == ["en-US"])
+  }
+
+  @Test func enoughAreFreedOverTheLimit() {
+    #expect(freed(["en_US", "de_DE", "es_ES", "it_IT"], for: "fr_FR") == ["en-US", "de-DE"])
+  }
+
   @Test func samplesAreRefused() async {
     let engine = AppleSpeechEngine()
     await #expect(throws: AppleSpeechError.requiresFileInput) {

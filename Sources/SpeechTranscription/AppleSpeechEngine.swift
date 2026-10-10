@@ -35,13 +35,12 @@ public actor AppleSpeechEngine: TranscriptionEngine {
 
   /// Downloads a language's assets now rather than on its first run.
   public static func installAssets(for language: LanguageCode) async throws {
-    let transcriber = makeTranscriber(
+    _ = try await installedTranscriber(
       for: try await resolveLocale(Locale(identifier: language.rawValue)))
-    try await install(transcriber)
   }
 
   public func prepare() async throws {
-    try await Self.install(Self.makeTranscriber(for: try await Self.resolveLocale(fallbackLocale)))
+    _ = try await Self.installedTranscriber(for: try await Self.resolveLocale(fallbackLocale))
   }
 
   public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionOutput {
@@ -65,8 +64,7 @@ public actor AppleSpeechEngine: TranscriptionEngine {
       request.languageHint.map {
         Locale(identifier: $0.rawValue)
       } ?? fallbackLocale)
-    let transcriber = Self.makeTranscriber(for: resolved)
-    try await Self.install(transcriber)
+    let transcriber = try await Self.installedTranscriber(for: resolved)
     let analyzer = SpeechAnalyzer(modules: [transcriber])
 
     // Results arrive while the file is read, so the consumer runs before the file goes in:
@@ -165,10 +163,34 @@ public actor AppleSpeechEngine: TranscriptionEngine {
       attributeOptions: [.audioTimeRange])
   }
 
-  private static func install(_ transcriber: SpeechTranscriber) async throws {
+  /// A transcriber for `locale`, its assets installed, room made for it among the locales
+  /// this app holds.
+  private static func installedTranscriber(for locale: Locale) async throws -> SpeechTranscriber {
+    for held in localesToRelease(
+      reserved: await AssetInventory.reservedLocales, for: locale,
+      maximum: AssetInventory.maximumReservedLocales)
+    {
+      await AssetInventory.release(reservedLocale: held)
+    }
+    let transcriber = makeTranscriber(for: locale)
     if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
       try await request.downloadAndInstall()
     }
+    return transcriber
+  }
+
+  /// The locales to let go before `locale` can be used: none while this app holds fewer than
+  /// `maximum` or already holds it, else the oldest, enough to leave one place.
+  ///
+  /// macOS lets an app hold a few speech locales (five on macOS 26) and refuses the next with
+  /// "Too many allocated locales"; without this, the sixth language anyone tries would fail
+  /// for good. Releasing drops only this app's claim: the system decides when the assets go.
+  static func localesToRelease(reserved: [Locale], for locale: Locale, maximum: Int) -> [Locale] {
+    let wanted = locale.identifier(.bcp47)
+    guard reserved.count >= maximum,
+      !reserved.contains(where: { $0.identifier(.bcp47) == wanted })
+    else { return [] }
+    return Array(reserved.prefix(reserved.count - maximum + 1))
   }
 
   /// Words from a result's runs.
