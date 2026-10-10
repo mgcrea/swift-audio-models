@@ -43,6 +43,14 @@ struct LiveSpeechTests {
     #expect(output.detectedLanguage == .english)
   }
 
+  @Test func installingAnInstalledLanguageReportsItDone() async throws {
+    let heard = Heard()
+    try await AppleSpeechEngine.installAssets(
+      for: "fr", progress: ProgressSink { heard.append($0) })
+    #expect(heard.values.last == 1)
+    #expect(await AppleSpeechEngine.installedLanguages().contains("fr"))
+  }
+
   @Test func silenceGivesNoText() async throws {
     let url = try Speech.silence(seconds: 2)
     defer { try? FileManager.default.removeItem(at: url) }
@@ -52,22 +60,29 @@ struct LiveSpeechTests {
     #expect(output.words.isEmpty)
   }
 
+  /// About 11 minutes of speech, which takes Apple Speech some 5 s: long enough that a run
+  /// the cancel did not stop would still be going a second later.
   @Test func cancellingStopsPromptly() async throws {
     let sentence =
       "Il était une fois une petite fille de village, la plus jolie qu'on eût su voir. "
-    let url = try Speech.say(String(repeating: sentence, count: 12), language: "fr")
+    let url = try Speech.say(String(repeating: sentence, count: 150), language: "fr")
     defer { try? FileManager.default.removeItem(at: url) }
     let engine = AppleSpeechEngine(locale: Locale(identifier: "fr-FR"))
     try await engine.prepare()
+    let heard = Heard()
     let run = Task {
-      try await engine.transcribe(TranscriptionRequest(audio: .file(url), languageHint: "fr"))
+      try await engine.transcribe(
+        TranscriptionRequest(
+          audio: .file(url), languageHint: "fr", progress: ProgressSink { heard.append($0) }))
     }
-    try await Task.sleep(for: .milliseconds(200))
+    try await Task.sleep(for: .milliseconds(300))
     run.cancel()
     let cancelled = ContinuousClock.now
     await #expect(throws: CancellationError.self) { _ = try await run.value }
-    #expect(ContinuousClock.now - cancelled < .seconds(10))
+    #expect(ContinuousClock.now - cancelled < .seconds(1))
+    #expect((heard.values.last ?? 0) < 0.5, "\(heard.values)")
   }
+
 }
 
 /// Audio for the live tests, in the temporary folder.
