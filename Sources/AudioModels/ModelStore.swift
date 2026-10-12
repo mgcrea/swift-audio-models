@@ -87,8 +87,7 @@ public final class ModelStore {
       }
     }
     // The claim names what this app now uses, so the sweep after it cannot take any of it.
-    writeClaim()
-    sweepShared()
+    if writeClaim() { sweepShared() }
   }
 
   /// Deletes the folder of every model the registry no longer lists: a model dropped in an
@@ -263,6 +262,25 @@ public final class ModelStore {
     if unwinding[id]?.generation == generation { unwinding[id] = nil }
   }
 
+  /// Removes the model for every app. In a shared folder another app's download may be
+  /// running inside it, so only what is not a staging folder goes, and the folder itself only
+  /// when nothing is left.
+  private func removeFolder(of entry: ModelEntry) {
+    let files = FileManager.default
+    let folder = locations.folder(for: entry.id)
+    guard locations.sharing != nil else {
+      try? files.removeItem(at: folder)
+      return
+    }
+    let children =
+      (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    for child in children where !ModelLocations.isStaging(child) {
+      try? files.removeItem(at: child)
+    }
+    let left = (try? files.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+    if left.isEmpty { try? files.removeItem(at: folder) }
+  }
+
   public func uninstall(_ entry: ModelEntry) {
     guard entry.huggingFace != nil else { return }
     abandon(entry.id)
@@ -270,7 +288,7 @@ public final class ModelStore {
     // result (which can arrive after a *new* install has already started) is ignored
     // instead of clobbering the reinstall.
     generations[entry.id, default: 0] += 1
-    try? FileManager.default.removeItem(at: locations.folder(for: entry.id))
+    removeFolder(of: entry)
     installed[entry.id] = nil
     errors[entry.id] = nil
     states[entry.id] = .notInstalled
@@ -298,9 +316,9 @@ public final class ModelStore {
       installed[entry.id] = url
       states[entry.id] = .ready(url)
       if activate { setActive(entry.id, for: entry.step) }
-      writeClaim()
-      // In a shared folder the installer left the older revisions: drop those no app runs.
-      if locations.sharing != nil, let claims = ModelClaims.all(in: locations.root) {
+      // In a shared folder the installer left the older revisions: drop those no app runs,
+      // but only once this app's claim is on disk, or its own revision could go too.
+      if writeClaim(), locations.sharing != nil, let claims = ModelClaims.all(in: locations.root) {
         ModelClaims.prune(entry.id, in: locations.root, claims: Array(claims.values))
       }
     case .failure(let error) where error is CancellationError:
@@ -352,9 +370,11 @@ public final class ModelStore {
   }
 
   /// This app's claim: for every model it lists, the revision it pins and, while it runs an
-  /// older one, that one too. Nothing in a private folder.
-  private func writeClaim() {
-    guard let sharing = locations.sharing else { return }
+  /// older one, that one too. Nothing in a private folder. False when the claim could not be
+  /// written: the sweep and the prune then wait for a launch that can.
+  @discardableResult
+  private func writeClaim() -> Bool {
+    guard let sharing = locations.sharing else { return true }
     var models: [String: [String]] = [:]
     for entry in registry {
       guard let source = entry.huggingFace else { continue }
@@ -364,9 +384,14 @@ public final class ModelStore {
       }
       models[entry.id] = names
     }
-    try? ModelClaims.write(
-      ModelClaim(name: sharing.appName, models: models), appID: sharing.appID,
-      in: locations.root)
+    do {
+      try ModelClaims.write(
+        ModelClaim(name: sharing.appName, models: models), appID: sharing.appID,
+        in: locations.root)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /// The launch sweep of a shared folder: whatever no app's claim names. Nothing when a claim

@@ -42,7 +42,9 @@ struct SharedModelStoreTests {
     return url
   }
 
-  private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
+  private func exists(_ url: URL) -> Bool {
+    FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+  }
 
   private func pupitreClaims(_ models: [String: [String]]) throws {
     try ModelClaims.write(
@@ -156,6 +158,36 @@ struct SharedModelStoreTests {
     s.uninstall(m)
     #expect(!exists(root.appending(path: "m")))
     #expect(s.state(of: m) == .notInstalled)
+  }
+
+  /// Another app's download lives in this model's folder: removing the model spares it.
+  @Test func removingItSparesAnotherAppsDownload() throws {
+    try make("m/\(pinned)")
+    let theirs = ModelLocations(
+      root: root, sharing: .init(appID: "io.mgcrea.pupitre", appName: "Pupitre"))
+    let running = theirs.staging(for: "m", run: UUID())
+    try FileManager.default.createDirectory(at: running, withIntermediateDirectories: true)
+    let s = store()
+    s.uninstall(m)
+    #expect(!exists(root.appending(path: "m/\(pinned)")))
+    #expect(exists(running))
+    #expect(s.state(of: m) == .notInstalled)
+  }
+
+  /// Without this app's claim the sweep could take its own models: it must not run.
+  @Test func aClaimThatCannotBeWrittenStopsTheSweep() throws {
+    let unclaimed = try make("dropped/y.mlx")
+    // A read-only claims folder: no claim to read, none can be written.
+    let claims = try make(".claims")
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o555], ofItemAtPath: claims.path(percentEncoded: false))
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o755], ofItemAtPath: claims.path(percentEncoded: false))
+    }
+    _ = store()
+    #expect(ModelClaims.all(in: root)?.isEmpty == true)
+    #expect(exists(unclaimed))
   }
 
   // MARK: Seeing what another app did

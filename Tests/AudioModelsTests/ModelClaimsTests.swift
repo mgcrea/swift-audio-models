@@ -15,7 +15,9 @@ struct ModelClaimsTests {
     return url
   }
 
-  private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
+  private func exists(_ url: URL) -> Bool {
+    FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+  }
 
   @Test func aClaimReadsBackByAppID() throws {
     let claim = ModelClaim(name: "Pupitre", models: ["m": ["a.mlx"]])

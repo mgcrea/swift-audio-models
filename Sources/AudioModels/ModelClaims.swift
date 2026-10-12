@@ -62,7 +62,9 @@ enum ModelClaims {
     for folder in ModelLocations.directories(in: root)
     where !folder.lastPathComponent.hasPrefix(".") {
       prune(folder, keeping: claimed[folder.lastPathComponent] ?? [])
-      let left = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+      let left =
+        (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)))
+        ?? []
       if left.isEmpty { try? FileManager.default.removeItem(at: folder) }
     }
   }

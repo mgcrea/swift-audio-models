@@ -76,7 +76,8 @@ struct ModelStoreTests {
     try Data("keep".utf8).write(to: stray)
     defaults.set("dropped", forKey: ModelStore.activeKey(.separate, prefix: "test.model"))
     let s = store()
-    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "dropped").path(percentEncoded: false)))
+    let droppedPath = locations.folder(for: "dropped").path(percentEncoded: false)
+    #expect(!FileManager.default.fileExists(atPath: droppedPath))
     #expect(FileManager.default.fileExists(atPath: kept.path(percentEncoded: false)))
     #expect(FileManager.default.fileExists(atPath: stray.path(percentEncoded: false)))
     #expect(s.activeID(for: .separate) == "a")
@@ -249,7 +250,8 @@ struct ModelStoreTests {
     let s = store()
     s.uninstall(a)
     #expect(s.state(of: a) == .notInstalled)
-    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "a").path(percentEncoded: false)))
+    let folderA = locations.folder(for: "a").path(percentEncoded: false)
+    #expect(!FileManager.default.fileExists(atPath: folderA))
   }
 
   @Test func anOutdatedModelIsStillUsable() throws {

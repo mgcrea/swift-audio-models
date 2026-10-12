@@ -16,7 +16,8 @@ enum ModelMigration {
       let children =
         (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
       for child in children where !ModelLocations.isStaging(child) {
-        let destination = root.appending(path: folder.lastPathComponent, directoryHint: .isDirectory)
+        let destination =
+          root.appending(path: folder.lastPathComponent, directoryHint: .isDirectory)
           .appending(path: child.lastPathComponent, directoryHint: .isDirectory)
         if files.fileExists(atPath: destination.path(percentEncoded: false)) {
           try? files.removeItem(at: child)

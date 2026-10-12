@@ -16,7 +16,9 @@ struct ModelInstallerTests {
       locations: locations, fetcher: fetcher, compiler: compiler, freeSpace: { _ in freeSpace })
   }
 
-  private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
+  private func exists(_ url: URL) -> Bool {
+    FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+  }
 
   @Test func installsEveryFileThenCompilesThePackage() async throws {
     let compiler = FakeCompiler()
