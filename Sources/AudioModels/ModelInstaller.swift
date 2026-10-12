@@ -145,15 +145,24 @@ public struct ModelInstaller: Sendable {
         throw error
       }
       let target = locations.installed(for: entry.id, source: source)
-      try? files.removeItem(at: target)
-      do {
-        try Self.mappingDiskFull { try files.moveItem(at: prepared, to: target) }
-      } catch {
-        // A compiled Core ML model sits in the temporary folder, outside staging.
+      if files.fileExists(atPath: target.path()) {
+        // Installed meanwhile, by another app sharing the folder: its files stay, as it may
+        // be loading them. A move is a rename, so a target that exists is complete.
         try? files.removeItem(at: prepared)
-        throw error
+      } else {
+        do {
+          try Self.mappingDiskFull { try files.moveItem(at: prepared, to: target) }
+        } catch {
+          // A compiled Core ML model sits in the temporary folder, outside staging.
+          try? files.removeItem(at: prepared)
+          throw error
+        }
       }
-      Self.removeEverything(in: locations.folder(for: entry.id), except: target)
+      // In a shared folder another app may still run an older revision: the store prunes
+      // there, by the apps' claims.
+      if locations.sharing == nil {
+        Self.removeEverything(in: locations.folder(for: entry.id), except: target)
+      }
       try? files.removeItem(at: staging)
       return target
     } catch {

@@ -250,6 +250,35 @@ struct ModelInstallerTests {
     #expect(!exists(old))
   }
 
+  /// Another app sharing the folder installed this revision while this run downloaded: its
+  /// files stay, as that app may be loading them, and this run's copy goes.
+  @Test func anExistingTargetIsKeptAndTheNewCopyDiscarded() async throws {
+    let entry = Fixture.mlxEntry()
+    let target = locations.installed(for: entry.id, source: try #require(entry.huggingFace))
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let marker = target.appending(path: "theirs")
+    try Data("theirs".utf8).write(to: marker)
+    let url = try await installer(.serving()).install(entry) { _ in }
+    #expect(url == target)
+    #expect(exists(marker))
+    #expect(!exists(target.appending(path: "weights.safetensors")))
+    #expect(locations.stagingFolders(for: entry.id).isEmpty)
+  }
+
+  /// In a shared folder the store decides which revisions go, by the apps' claims.
+  @Test func aSharedInstallLeavesTheOtherRevisions() async throws {
+    let shared = ModelLocations(
+      root: temp.url, sharing: .init(appID: "io.mgcrea.pochette", appName: "Pochette"))
+    let old = shared.installed(for: "fake", revision: String(repeating: "b", count: 40))
+    try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+    let url = try await ModelInstaller(
+      locations: shared, fetcher: FakeFetcher.serving(), compiler: FakeCompiler(),
+      freeSpace: { _ in nil }
+    ).install(Fixture.entry()) { _ in }
+    #expect(exists(url))
+    #expect(exists(old))
+  }
+
   @Test func refusesAnEntryWithNothingToDownload() async {
     let planned = ModelEntry(
       id: "p", step: .beats, displayName: "p", summary: "", source: .planned, license: .mit)
