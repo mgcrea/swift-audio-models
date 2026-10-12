@@ -51,7 +51,8 @@ public final class ModelStore {
   @ObservationIgnored private let bundle: Bundle
 
   /// `registry` is the app's list: the models its Settings show. A folder for any other id is
-  /// deleted at launch, so an app must keep every model it still offers in that list.
+  /// deleted at launch (in a shared folder, only when no app's claim lists it), so an app must
+  /// keep every model it still offers in that list.
   /// `defaultsPrefix` names the app's defaults keys, for instance `pupitre.model`.
   public init(
     installer: ModelInstaller, registry: [ModelEntry], defaultIDs: [ModelStep: String],
@@ -66,9 +67,16 @@ public final class ModelStore {
     for step in ModelStep.allCases {
       chosen[step] = defaults.string(forKey: Self.activeKey(step, prefix: defaultsPrefix))
     }
-    Self.removeUnlistedModels(in: installer.locations, keeping: registry)
+    let locations = installer.locations
+    if let sharing = locations.sharing {
+      try? locations.createRoot()
+      if let legacy = sharing.legacyRoot { ModelMigration.move(from: legacy, to: locations.root) }
+    } else {
+      Self.removeUnlistedModels(in: locations, keeping: registry)
+    }
     for entry in registry where entry.huggingFace != nil {
-      for staging in installer.locations.stagingFolders(for: entry.id) {
+      // In a shared folder only this app's: another's may be downloading now.
+      for staging in locations.ownStagingFolders(for: entry.id) {
         try? FileManager.default.removeItem(at: staging)
       }
       let state = diskState(of: entry)
@@ -78,6 +86,9 @@ public final class ModelStore {
       default: break
       }
     }
+    // The claim names what this app now uses, so the sweep after it cannot take any of it.
+    writeClaim()
+    sweepShared()
   }
 
   /// Deletes the folder of every model the registry no longer lists: a model dropped in an
@@ -164,7 +175,9 @@ public final class ModelStore {
   private func diskState(of entry: ModelEntry) -> InstallState {
     guard let source = entry.huggingFace else { return .notInstalled }
     let current = locations.installed(for: entry.id, source: source)
-    if FileManager.default.fileExists(atPath: current.path(percentEncoded: false)) { return .ready(current) }
+    if FileManager.default.fileExists(atPath: current.path(percentEncoded: false)) {
+      return .ready(current)
+    }
     let folder = locations.folder(for: entry.id)
     let children =
       (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))
@@ -261,6 +274,7 @@ public final class ModelStore {
     installed[entry.id] = nil
     errors[entry.id] = nil
     states[entry.id] = .notInstalled
+    writeClaim()
   }
 
   private func apply(_ update: InstallProgress, to id: String, generation: Int) {
@@ -284,6 +298,11 @@ public final class ModelStore {
       installed[entry.id] = url
       states[entry.id] = .ready(url)
       if activate { setActive(entry.id, for: entry.step) }
+      writeClaim()
+      // In a shared folder the installer left the older revisions: drop those no app runs.
+      if locations.sharing != nil, let claims = ModelClaims.all(in: locations.root) {
+        ModelClaims.prune(entry.id, in: locations.root, claims: Array(claims.values))
+      }
     case .failure(let error) where error is CancellationError:
       states[entry.id] = restingState(of: entry)
     case .failure(let error):
@@ -293,6 +312,70 @@ public final class ModelStore {
       // the message rides alongside instead of replacing it.
       states[entry.id] = installed[entry.id] == nil ? .failed(message) : restingState(of: entry)
     }
+  }
+
+  // MARK: - Sharing a folder with other apps
+
+  /// Reads again from disk what another app sharing the folder may have changed: a model it
+  /// installed shows ready, one it removed shows Download rather than failing to load. Apps
+  /// call it when they become active and before a run. An entry with an install running is
+  /// left alone, and so is a failure whose message still stands.
+  public func refresh() {
+    for entry in registry where entry.huggingFace != nil && tasks[entry.id] == nil {
+      let state = diskState(of: entry)
+      switch state {
+      case .ready(let url), .outdated(let url): installed[entry.id] = url
+      default: installed[entry.id] = nil
+      }
+      if case .failed? = states[entry.id], state == .notInstalled { continue }
+      if states[entry.id] != state { states[entry.id] = state }
+    }
+    writeClaim()
+  }
+
+  /// The other apps sharing the folder that list `entry`, by name. Empty in a private folder.
+  public func otherApps(using entry: ModelEntry) -> [String] {
+    guard let sharing = locations.sharing, let claims = ModelClaims.all(in: locations.root)
+    else { return [] }
+    return claims.filter { $0.key != sharing.appID && $0.value.models[entry.id] != nil }
+      .map(\.value.name).sorted()
+  }
+
+  /// What a Remove confirmation says when other apps use `entry`, or nil when none does and
+  /// Remove can act at once.
+  public func removalWarning(for entry: ModelEntry) -> String? {
+    let names = otherApps(using: entry)
+    guard !names.isEmpty else { return nil }
+    let verb = names.count == 1 ? "uses" : "use"
+    return "\(ListFormatter.localizedString(byJoining: names)) \(verb) this model too "
+      + "and will have to download it again."
+  }
+
+  /// This app's claim: for every model it lists, the revision it pins and, while it runs an
+  /// older one, that one too. Nothing in a private folder.
+  private func writeClaim() {
+    guard let sharing = locations.sharing else { return }
+    var models: [String: [String]] = [:]
+    for entry in registry {
+      guard let source = entry.huggingFace else { continue }
+      var names = [locations.installed(for: entry.id, source: source).lastPathComponent]
+      if let url = installed[entry.id], !names.contains(url.lastPathComponent) {
+        names.append(url.lastPathComponent)
+      }
+      models[entry.id] = names
+    }
+    try? ModelClaims.write(
+      ModelClaim(name: sharing.appName, models: models), appID: sharing.appID,
+      in: locations.root)
+  }
+
+  /// The launch sweep of a shared folder: whatever no app's claim names. Nothing when a claim
+  /// cannot be read.
+  private func sweepShared() {
+    guard locations.sharing != nil, let claims = ModelClaims.all(in: locations.root) else {
+      return
+    }
+    ModelClaims.sweep(locations.root, claims: Array(claims.values))
   }
 
   // MARK: - The active model per step
