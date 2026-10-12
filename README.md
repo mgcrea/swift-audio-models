@@ -11,13 +11,20 @@ Cadence. Private.
 | `SpeechTranscription` | Speech to text behind one protocol (`TranscriptionEngine`), with Apple's on-device recognition (`AppleSpeechEngine`) as its engine: words and segments with times, in the language asked for. Nothing downloads but each language's assets, which macOS installs on first use and shares between apps. Copied from Cadence's CadenceEngines; Apple frameworks only. |
 
 Each app keeps its own registry (which entries its Settings list, which is the default per
-step), its own models folder (`ModelLocations.applicationSupport("<App>")`) and its own
-defaults prefix. A model id and an app's folder name never change: either change orphans
-installed models.
+step) and its own defaults prefix. The models folder is shared: Pochette and Pupitre use
+`ModelLocations.appGroup("group.io.mgcrea.audio-models", appName:, migratingFrom:)`, so a
+model either downloaded is installed in both. Each app writes a claim
+(`Models/.claims/<bundle id>.json`) naming the revisions it pins or runs, and only what no
+claim names is ever deleted. `store.refresh()` picks up what the other app changed;
+`removalWarning(for:)` is the Remove confirmation's text. `applicationSupport("<App>")` is
+still there for an app with a folder of its own. A model id and an app's folder name never
+change: either change orphans installed models.
 
 The design is Pochette's `docs/superpowers/specs/2026-10-09-audio-models-design.md`. Whisper
 and Parakeet, Cadence's other engines, join `SpeechTranscription` when an app needs them from
 here: Pochette's `docs/superpowers/specs/2026-10-11-speech-transcription-design.md`.
+Sharing the folder: Pochette's
+`docs/superpowers/specs/2026-10-12-shared-models-group-design.md`.
 
 ## Tests
 
