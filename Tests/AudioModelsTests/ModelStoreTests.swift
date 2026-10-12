@@ -76,9 +76,9 @@ struct ModelStoreTests {
     try Data("keep".utf8).write(to: stray)
     defaults.set("dropped", forKey: ModelStore.activeKey(.separate, prefix: "test.model"))
     let s = store()
-    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "dropped").path()))
-    #expect(FileManager.default.fileExists(atPath: kept.path()))
-    #expect(FileManager.default.fileExists(atPath: stray.path()))
+    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "dropped").path(percentEncoded: false)))
+    #expect(FileManager.default.fileExists(atPath: kept.path(percentEncoded: false)))
+    #expect(FileManager.default.fileExists(atPath: stray.path(percentEncoded: false)))
     #expect(s.activeID(for: .separate) == "a")
   }
 
@@ -98,7 +98,7 @@ struct ModelStoreTests {
     #expect(s.state(of: a) == .ready(kept))
     #expect(locations.stagingFolders(for: "a").isEmpty)
     for staging in abandoned {
-      #expect(!FileManager.default.fileExists(atPath: staging.path()))
+      #expect(!FileManager.default.fileExists(atPath: staging.path(percentEncoded: false)))
     }
   }
 
@@ -249,7 +249,7 @@ struct ModelStoreTests {
     let s = store()
     s.uninstall(a)
     #expect(s.state(of: a) == .notInstalled)
-    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "a").path()))
+    #expect(!FileManager.default.fileExists(atPath: locations.folder(for: "a").path(percentEncoded: false)))
   }
 
   @Test func anOutdatedModelIsStillUsable() throws {

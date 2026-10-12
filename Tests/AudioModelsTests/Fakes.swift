@@ -12,7 +12,7 @@ final class TempDir: @unchecked Sendable {
   let url: URL
   init() {
     url = FileManager.default.temporaryDirectory
-      .appending(path: "AudioModelsTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+      .appending(path: "AudioModels Tests-\(UUID().uuidString)", directoryHint: .isDirectory)
     try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
   }
   deinit { try? FileManager.default.removeItem(at: url) }
@@ -110,7 +110,7 @@ final class FakeFetcher: FileFetcher, @unchecked Sendable {
     let response = lock.withLock {
       requests.append(url)
       events.append("fetch \(url.lastPathComponent)")
-      return responses.first { url.path().hasSuffix($0.key) }?.value
+      return responses.first { url.path(percentEncoded: false).hasSuffix($0.key) }?.value
     }
     switch response {
     case .data(let data)?:

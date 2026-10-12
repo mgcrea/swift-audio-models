@@ -40,7 +40,7 @@ enum ModelClaims {
   static func all(in root: URL) -> [String: ModelClaim]? {
     let folder = root.appending(path: folderName, directoryHint: .isDirectory)
     let files = FileManager.default
-    guard files.fileExists(atPath: folder.path()) else { return [:] }
+    guard files.fileExists(atPath: folder.path(percentEncoded: false)) else { return [:] }
     guard let children = try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
     else { return nil }
     var claims: [String: ModelClaim] = [:]
@@ -62,7 +62,7 @@ enum ModelClaims {
     for folder in ModelLocations.directories(in: root)
     where !folder.lastPathComponent.hasPrefix(".") {
       prune(folder, keeping: claimed[folder.lastPathComponent] ?? [])
-      let left = (try? FileManager.default.contentsOfDirectory(atPath: folder.path())) ?? []
+      let left = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
       if left.isEmpty { try? FileManager.default.removeItem(at: folder) }
     }
   }

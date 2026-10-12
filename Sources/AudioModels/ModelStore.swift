@@ -164,7 +164,7 @@ public final class ModelStore {
   private func diskState(of entry: ModelEntry) -> InstallState {
     guard let source = entry.huggingFace else { return .notInstalled }
     let current = locations.installed(for: entry.id, source: source)
-    if FileManager.default.fileExists(atPath: current.path()) { return .ready(current) }
+    if FileManager.default.fileExists(atPath: current.path(percentEncoded: false)) { return .ready(current) }
     let folder = locations.folder(for: entry.id)
     let children =
       (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))
@@ -209,7 +209,7 @@ public final class ModelStore {
         // The cancel can lose the race: the run it was meant to stop may have finished
         // installing this very revision while it unwound, and that is not worth downloading
         // again.
-        if FileManager.default.fileExists(atPath: target.path()) {
+        if FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) {
           result = .success(target)
         } else {
           let url = try await installer.install(entry) { [weak self] update in

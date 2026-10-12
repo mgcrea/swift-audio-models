@@ -28,7 +28,7 @@ struct LiveSeparationTests {
     let entry = ModelEntry.demucs6Stem
     let source = try #require(entry.huggingFace)
     let installed = Self.cache.installed(for: entry.id, source: source)
-    if FileManager.default.fileExists(atPath: installed.path()) { return (installed, entry) }
+    if FileManager.default.fileExists(atPath: installed.path(percentEncoded: false)) { return (installed, entry) }
     let updates = Updates()
     let url = try await ModelInstaller(locations: Self.cache).install(entry) { updates.append($0) }
     // The installer's own bookkeeping only ever reports `received` at a file boundary: 0
@@ -109,7 +109,7 @@ struct LiveSeparationTests {
       intermediate.count >= 5,
       "distinct intermediate values: \(intermediate.count) of \(progress.all.count) updates")
     let size = try #require(
-      FileManager.default.attributesOfItem(atPath: downloaded.path())[.size] as? Int64)
+      FileManager.default.attributesOfItem(atPath: downloaded.path(percentEncoded: false))[.size] as? Int64)
     #expect(size == file.bytes)
   }
 

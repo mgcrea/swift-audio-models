@@ -145,7 +145,7 @@ public struct ModelInstaller: Sendable {
         throw error
       }
       let target = locations.installed(for: entry.id, source: source)
-      if files.fileExists(atPath: target.path()) {
+      if files.fileExists(atPath: target.path(percentEncoded: false)) {
         // Installed meanwhile, by another app sharing the folder: its files stay, as it may
         // be loading them. A move is a rename, so a target that exists is complete.
         try? files.removeItem(at: prepared)

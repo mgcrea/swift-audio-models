@@ -29,7 +29,7 @@ struct DemucsEntryTests {
     for file in source.files {
       let url = source.url(for: file)
       #expect(url.host() == "huggingface.co", "\(file.path)")
-      #expect(url.path().hasSuffix(file.path), "\(file.path)")
+      #expect(url.path(percentEncoded: false).hasSuffix(file.path), "\(file.path)")
     }
   }
 
