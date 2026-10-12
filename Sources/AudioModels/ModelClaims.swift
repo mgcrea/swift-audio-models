@@ -54,18 +54,16 @@ enum ModelClaims {
     return claims
   }
 
-  /// Deletes every model folder no claim names, and in the others every revision no claim
-  /// names. Dot-folders (`.claims`) and staging folders are never touched: a staging folder
-  /// is a download running in some app, which removes it itself.
+  /// Deletes every revision no claim names, in every model folder, and then the folders left
+  /// empty. Dot-folders (`.claims`) and staging folders are never touched, even in a model no
+  /// claim names: a staging folder is a download running in some app, which removes it itself.
   static func sweep(_ root: URL, claims: [ModelClaim]) {
     let claimed = union(claims)
     for folder in ModelLocations.directories(in: root)
     where !folder.lastPathComponent.hasPrefix(".") {
-      guard let revisions = claimed[folder.lastPathComponent] else {
-        try? FileManager.default.removeItem(at: folder)
-        continue
-      }
-      prune(folder, keeping: revisions)
+      prune(folder, keeping: claimed[folder.lastPathComponent] ?? [])
+      let left = (try? FileManager.default.contentsOfDirectory(atPath: folder.path())) ?? []
+      if left.isEmpty { try? FileManager.default.removeItem(at: folder) }
     }
   }
 

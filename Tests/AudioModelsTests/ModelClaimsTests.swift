@@ -68,4 +68,14 @@ struct ModelClaimsTests {
     #expect(exists(theirs))
     #expect(!exists(stale))
   }
+
+  @Test func anUnclaimedModelKeepsADownloadInProgress() throws {
+    let weights = try make("x/a.mlx")
+    let staging = try make("x/staging-io.mgcrea.pupitre-\(UUID().uuidString)")
+    let other = try make("y/a.mlx")
+    ModelClaims.sweep(root, claims: [])
+    #expect(!exists(weights))
+    #expect(exists(staging))
+    #expect(!exists(other.deletingLastPathComponent()))
+  }
 }
