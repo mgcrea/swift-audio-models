@@ -4,7 +4,8 @@ One folder per model converted for these apps and published on Hugging Face as
 [`mgcrea/pupitre-models`](https://huggingface.co/mgcrea/pupitre-models) (public, created
 2026-09-26 for Pupitre, kept under that name because shipped builds pin commits in it).
 Third-party models that already exist in a usable form are not re-hosted: the entry points at
-their own repo, pinned to a commit.
+their own repo, pinned to a commit, and a folder here says where it came from and how it was
+checked (`basic-pitch`, `qwen3-tts`).
 
 | Folder | Entry | Pinned commit |
 |---|---|---|

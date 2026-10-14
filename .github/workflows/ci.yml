@@ -6,10 +6,10 @@ on:
   pull_request:
 
 jobs:
-  # AudioModels and NoteTranscription: Core ML runs on the CPU there. StemSeparationTests run
-  # MLX on the GPU, which GitHub's virtualised macOS runners are not relied on for; they run
-  # locally with `swift test`. SpeechTranscriptionTests run offline there; their live suite is
-  # off without AUDIO_MODELS_LIVE.
+  # AudioModels and NoteTranscription: Core ML runs on the CPU there. StemSeparationTests and
+  # SpeechSynthesisTests run MLX on the GPU, which GitHub's virtualised macOS runners are not
+  # relied on for; they run locally with `swift test`. SpeechTranscriptionTests run offline
+  # there; their live suite is off without AUDIO_MODELS_LIVE.
   test:
     runs-on: macos-latest
     steps:
