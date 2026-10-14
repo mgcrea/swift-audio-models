@@ -13,3 +13,12 @@ Tests/StemSeparationTests/Fixtures/mlx/**/*.safetensors binary
 Sources/NoteTranscription/Resources/nmp.mlpackage/** binary
 # NoteTranscription's fixture: raw little-endian float32 arrays.
 Tests/NoteTranscriptionTests/Fixtures/**/*.f32 binary
+
+# SpeechSynthesis' offline fixtures, read by every `swift test`, so not LFS: the checkpoint's
+# small files (4.4 MB, mostly vocab.json and merges.txt), byte for byte as the entry pins them,
+# and Python's arrays. Binary, so no text rule touches a byte the tests hash.
+Tests/SpeechSynthesisTests/Fixtures/checkpoint/** binary
+Tests/SpeechSynthesisTests/Fixtures/python/** binary
+# Its live suite's: Python's codes, x-vector, decoded audio and greedy logits for a clip `say`
+# speaks, 4 MB read only with AUDIO_MODELS_LIVE=1.
+Tests/SpeechSynthesisTests/Fixtures/live/* filter=lfs diff=lfs merge=lfs -text

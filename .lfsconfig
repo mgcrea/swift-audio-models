@@ -1,6 +1,7 @@
-# The live suite's fixtures stay pointers in every clone, an app's SwiftPM checkout included:
-# 29 MB that no app uses, and a fetch that would fail the app's package resolution when
-# offline or out of LFS bandwidth. The live suite pulls them on purpose:
+# The live suites' fixtures stay pointers in every clone, an app's SwiftPM checkout included:
+# 33 MB that no app uses, and a fetch that would fail the app's package resolution when
+# offline or out of LFS bandwidth. Each live suite pulls its own on purpose:
 #   git lfs pull --include="Tests/StemSeparationTests/Fixtures/live/*" --exclude=""
+#   git lfs pull --include="Tests/SpeechSynthesisTests/Fixtures/live/*" --exclude=""
 [lfs]
-	fetchexclude = Tests/StemSeparationTests/Fixtures/live/*
+	fetchexclude = Tests/StemSeparationTests/Fixtures/live/*,Tests/SpeechSynthesisTests/Fixtures/live/*

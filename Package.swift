@@ -72,6 +72,8 @@ let package = Package(
       name: "NoteTranscriptionTests", dependencies: ["AudioModels", "NoteTranscription"],
       resources: [.copy("Fixtures")]),
     .testTarget(name: "SpeechTranscriptionTests", dependencies: ["SpeechTranscription"]),
-    .testTarget(name: "SpeechSynthesisTests", dependencies: ["AudioModels", "SpeechSynthesis"]),
+    .testTarget(
+      name: "SpeechSynthesisTests", dependencies: ["AudioModels", "MLXSupport", "SpeechSynthesis"],
+      resources: [.copy("Fixtures")]),
   ]
 )
