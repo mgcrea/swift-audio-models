@@ -1,0 +1,38 @@
+SpeechSynthesis (swift-audio-models)
+
+This product includes code from mlx-audio-swift (https://github.com/Blaizzy/mlx-audio-swift),
+at commit 244458d7b61e54ff135073ddc9ed76782bb20758, licensed under the MIT License below:
+Qwen3-TTS's talker, code predictor, speaker encoder and speech tokenizer, and the Mimi codec's
+encoder, which mlx-audio-swift ports from Kyutai's Mimi (https://github.com/kyutai-labs/moshi)
+by way of Python mlx-audio. Each vendored file names its source in its header; some of the
+code is rewritten and corrected.
+
+MIT License
+
+Copyright (c) 2025 Prince Canuma
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The model this code runs is Qwen3-TTS (https://github.com/QwenLM/Qwen3-TTS) by Alibaba Cloud
+(the Qwen team), licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). Its weights are not part of this package: they
+download from mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit on Hugging Face, an MLX conversion
+of Qwen/Qwen3-TTS-12Hz-0.6B-Base. The test fixtures in
+Tests/SpeechSynthesisTests/Fixtures/checkpoint are files of that checkpoint, under the same
+licence.

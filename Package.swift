@@ -17,6 +17,11 @@ import PackageDescription
 // package, 272 KB, ships inside the target and compiles on first use, so nothing downloads;
 // its post-processing is basic-pitch's note_creation.py in Swift. Apple frameworks only.
 //
+// `SpeechSynthesis` is text to speech in a voice taken from a reference clip and its
+// transcript: Qwen3-TTS 0.6B Base (Alibaba, Apache 2.0 weights) on MLX, vendored from
+// mlx-audio-swift (MIT) and corrected against Python mlx-audio, with the entry pinning its
+// checkpoint. mlx-swift only: no tokenizer or Hugging Face package.
+//
 // `SpeechTranscription` is speech to text behind one protocol, with Apple's on-device speech
 // recognition as its engine: nothing downloads but each language's assets, which macOS
 // installs on first use and shares with every app. Copied from Cadence's CadenceEngines at
@@ -33,6 +38,7 @@ let package = Package(
     .library(name: "StemSeparation", targets: ["StemSeparation"]),
     .library(name: "NoteTranscription", targets: ["NoteTranscription"]),
     .library(name: "SpeechTranscription", targets: ["SpeechTranscription"]),
+    .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
   ],
   dependencies: [
     .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6")
@@ -51,6 +57,13 @@ let package = Package(
         .copy("Resources/BasicPitch-NOTICE.txt"),
       ]),
     .target(name: "SpeechTranscription"),
+    .target(
+      name: "SpeechSynthesis",
+      dependencies: [
+        "AudioModels", "MLXSupport", .product(name: "MLX", package: "mlx-swift"),
+        .product(name: "MLXNN", package: "mlx-swift"),
+      ],
+      resources: [.copy("Resources/NOTICE.txt")]),
     .testTarget(name: "AudioModelsTests", dependencies: ["AudioModels"]),
     .testTarget(
       name: "StemSeparationTests", dependencies: ["AudioModels", "StemSeparation"],
@@ -59,5 +72,6 @@ let package = Package(
       name: "NoteTranscriptionTests", dependencies: ["AudioModels", "NoteTranscription"],
       resources: [.copy("Fixtures")]),
     .testTarget(name: "SpeechTranscriptionTests", dependencies: ["SpeechTranscription"]),
+    .testTarget(name: "SpeechSynthesisTests", dependencies: ["AudioModels", "SpeechSynthesis"]),
   ]
 )
