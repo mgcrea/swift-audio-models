@@ -16,6 +16,14 @@ struct AppNeutralTests {
   @Test func activeKeysUseTheAppsPrefix() {
     #expect(ModelStore.activeKey(.separate, prefix: "pupitre.model") == "pupitre.model.separate")
     #expect(ModelStore.activeKey(.notes, prefix: "pochette.model") == "pochette.model.notes")
+    #expect(ModelStore.activeKey(.speak, prefix: "cadence.model") == "cadence.model.speak")
+  }
+
+  /// Speech synthesis is a step of its own. Its raw value names a defaults key, so it never
+  /// changes.
+  @Test func speakingIsAStep() {
+    #expect(ModelStep.allCases.contains(.speak))
+    #expect(ModelStep.speak.rawValue == "speak")
   }
 
   @Test @MainActor func aStoreReportsItsOwnKeys() {
