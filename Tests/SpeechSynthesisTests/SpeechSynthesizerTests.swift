@@ -23,6 +23,16 @@ struct SpeechSynthesizerTests {
     }
   }
 
+  /// Every instance runs MLX on one process-wide queue, the load included: two synthesizers,
+  /// or a load beside another's `speak`, must never run MLX on two tasks at once (#461).
+  @Test func mlxWorkRunsOnTheSharedQueue() async throws {
+    let onQueue = try await SpeechSynthesizer.onQueue {
+      dispatchPrecondition(condition: .onQueue(SpeechSynthesizer.queue))
+      return true
+    }
+    #expect(onQueue)
+  }
+
   @Test func emptyTextIsRefused() throws {
     #expect(throws: SpeechSynthesisError.emptyText) {
       _ = try SpeechSynthesizer.check(" \n\t", transcript: "Bonjour.")
