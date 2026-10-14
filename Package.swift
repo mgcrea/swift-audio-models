@@ -11,7 +11,7 @@ import PackageDescription
 //
 // `StemSeparation` is HTDemucs on MLX, a network written in Swift, and the entry pinning its
 // weights. mlx-swift is pinned exactly: the separator relies on MLX_ENABLE_TF32, an
-// environment variable internal to MLX (see MLXRuntime.swift).
+// environment variable internal to MLX (see MLXSupport/MLXPrecision.swift).
 //
 // `NoteTranscription` is Spotify's Basic Pitch (Apache 2.0): audio to notes. Its Core ML
 // package, 272 KB, ships inside the target and compiles on first use, so nothing downloads;
@@ -39,9 +39,11 @@ let package = Package(
   ],
   targets: [
     .target(name: "AudioModels"),
+    // Not a product: the process-wide MLX set-up both MLX products share.
+    .target(name: "MLXSupport", dependencies: [.product(name: "MLX", package: "mlx-swift")]),
     .target(
       name: "StemSeparation",
-      dependencies: ["AudioModels", .product(name: "MLX", package: "mlx-swift")]),
+      dependencies: ["AudioModels", "MLXSupport", .product(name: "MLX", package: "mlx-swift")]),
     .target(
       name: "NoteTranscription", dependencies: ["AudioModels"],
       resources: [
