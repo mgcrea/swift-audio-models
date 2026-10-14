@@ -51,6 +51,37 @@ struct ModelInstallerTests {
     #expect(locations.stagingFolders(for: "fake-mlx").isEmpty)
   }
 
+  /// A repository that keeps its files at its root, as mlx-community's do: `packagePath` is
+  /// empty, and the staging folder itself becomes the installed model.
+  @Test func filesAtTheRepositoryRootInstallWithAnEmptyPackagePath() async throws {
+    let config = Data("{}".utf8)
+    let weights = Fixture.weights
+    let entry = ModelEntry(
+      id: "root", step: .speak, displayName: "root", summary: "",
+      source: .huggingFace(
+        HuggingFaceSource(
+          repo: "test/root", revision: String(repeating: "c", count: 40), packagePath: "",
+          files: [
+            ModelFile(path: "config.json", bytes: Int64(config.count), sha256: sha256Hex(config)),
+            ModelFile(
+              path: "sub/weights.safetensors", bytes: Int64(weights.count),
+              sha256: sha256Hex(weights)),
+          ], format: .mlx)),
+      license: .apache2)
+    let fetcher = FakeFetcher.serving()
+    fetcher.set("config.json", .data(config))
+    let url = try await installer(fetcher).install(entry) { _ in }
+
+    #expect(url == locations.installed(for: "root", source: try #require(entry.huggingFace)))
+    #expect(try Data(contentsOf: url.appending(path: "config.json")) == config)
+    #expect(try Data(contentsOf: url.appending(path: "sub/weights.safetensors")) == weights)
+    // The model's files and nothing else: no staging folder left inside it or beside it.
+    let children = try FileManager.default.contentsOfDirectory(
+      atPath: url.path(percentEncoded: false))
+    #expect(children.sorted() == ["config.json", "sub"])
+    #expect(locations.stagingFolders(for: "root").isEmpty)
+  }
+
   @Test func aWrongSizeFailsNamingTheFile() async {
     let fetcher = FakeFetcher.serving(weights: Data(repeating: 1, count: 10))
     await #expect(
