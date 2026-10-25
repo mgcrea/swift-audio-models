@@ -38,8 +38,18 @@ import PackageDescription
 // imports FluidAudio, which is pinned exactly: its folder names, markers and loaders are what
 // the entries, the fetcher and the engines rely on.
 //
+// `WhisperKitEngines` is OpenAI's Whisper large-v3-turbo in Argmax's Core ML conversion, as an
+// entry pinning both repositories it reads (the model's and its tokenizer's), the
+// `SDKFetcher` that downloads them at those commits, and the `SpeechTranscription` engine that
+// runs it from an installed folder and never downloads (copied from Cadence's CadenceEngines
+// at 3edbb15). The only target that imports WhisperKit, which is pinned exactly: at 1.0.0 the
+// package grew sibling products (TTSKit, SpeakerKit) that no app here wants, so only the
+// `WhisperKit` product is taken. Its manifest also adds Vapor and swift-openapi-* when an
+// environment variable enables its server target: unset here, and pinning keeps it that way.
+//
 // SwiftPM resolves every dependency of a package, so an app that links only AudioModels
-// still fetches mlx-swift and FluidAudio once. Nothing it does not link is built into it.
+// still fetches mlx-swift, FluidAudio and WhisperKit once. Nothing it does not link is built
+// into it.
 let package = Package(
   name: "swift-audio-models",
   platforms: [.macOS(.v26), .iOS(.v26)],
@@ -51,10 +61,12 @@ let package = Package(
     .library(name: "AppleSpeech", targets: ["AppleSpeech"]),
     .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
     .library(name: "FluidAudioEngines", targets: ["FluidAudioEngines"]),
+    .library(name: "WhisperKitEngines", targets: ["WhisperKitEngines"]),
   ],
   dependencies: [
     .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6"),
     .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.17.7"),
+    .package(url: "https://github.com/argmaxinc/WhisperKit.git", exact: "1.1.1"),
   ],
   targets: [
     .target(name: "AudioModels"),
@@ -83,6 +95,11 @@ let package = Package(
       dependencies: [
         "AudioModels", "SpeechTranscription", .product(name: "FluidAudio", package: "FluidAudio"),
       ]),
+    .target(
+      name: "WhisperKitEngines",
+      dependencies: [
+        "AudioModels", "SpeechTranscription", .product(name: "WhisperKit", package: "WhisperKit"),
+      ]),
     .testTarget(name: "AudioModelsTests", dependencies: ["AudioModels"]),
     .testTarget(
       name: "StemSeparationTests", dependencies: ["AudioModels", "StemSeparation"],
@@ -101,6 +118,12 @@ let package = Package(
       dependencies: [
         "AudioModels", "FluidAudioEngines", "SpeechTranscription", "StemSeparation",
         .product(name: "FluidAudio", package: "FluidAudio"),
+      ]),
+    .testTarget(
+      name: "WhisperKitEnginesTests",
+      dependencies: [
+        "AudioModels", "FluidAudioEngines", "SpeechTranscription", "WhisperKitEngines",
+        .product(name: "WhisperKit", package: "WhisperKit"),
       ]),
   ]
 )
