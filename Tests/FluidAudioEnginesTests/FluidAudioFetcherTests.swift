@@ -68,6 +68,13 @@ struct FluidAudioFetcherTests {
 
     try remove("\(folder)/.fluidaudio-revision")
     #expect(!fetcher.isComplete(source, at: temp.url), "no marker")
+
+    // An interrupted download leaves a compiled model's folder without its `coremldata.bin`.
+    try write(source.pins[0].revision + "\n", to: "\(folder)/.fluidaudio-revision")
+    #expect(fetcher.isComplete(source, at: temp.url))
+    try remove("\(folder)/Embedding.mlmodelc/coremldata.bin")
+    try write(to: "\(folder)/Embedding.mlmodelc/weights/weight.bin.partial")
+    #expect(!fetcher.isComplete(source, at: temp.url), "a compiled model without coremldata.bin")
   }
 
   /// Nemotron's loader deletes the whole folder unless the weights marker names the

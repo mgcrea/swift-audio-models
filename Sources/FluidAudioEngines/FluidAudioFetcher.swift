@@ -92,10 +92,14 @@ public struct FluidAudioFetcher: SDKFetcher {
       return AsrModels.modelsExist(at: directory, version: version, encoderPrecision: precision)
     case .pyannote:
       // FluidAudio's list, which has `plda-parameters.json` beside the four compiled models:
-      // the loader reads it last, after compiling them all.
+      // the loader reads it last, after compiling them all. A compiled model counts once its
+      // `coremldata.bin` is there, as in FluidAudio's own check for an interrupted download:
+      // a bare folder passes for one whose weights stopped halfway.
       return Self.matchesRevision(at: directory, revision: source.pins[0].revision)
-        && ModelNames.OfflineDiarizer.requiredModels.allSatisfy {
-          FileManager.default.fileExists(atPath: directory.appending(path: $0).path)
+        && ModelNames.OfflineDiarizer.requiredModels.allSatisfy { name in
+          let path = directory.appending(path: name)
+          let file = name.hasSuffix(".mlmodelc") ? path.appending(path: "coremldata.bin") : path
+          return FileManager.default.fileExists(atPath: file.path)
         }
     case .nemotron(let config):
       return Self.nemotronIsCurrent(at: directory, config: config)
