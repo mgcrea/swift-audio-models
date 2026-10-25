@@ -30,6 +30,13 @@ public actor WhisperKitEngine: TranscriptionEngine {
     self.folder = folder
   }
 
+  /// Loads the model from `folder`, after checking every file the fetcher installs is there,
+  /// tokenizer included, which rules out a download of anything missing.
+  ///
+  /// It does not rule out every download. A tokenizer file that is there but does not parse
+  /// (truncated, or corrupted on disk) makes WhisperKit's `ModelUtilities.loadTokenizer` give
+  /// up on the local copy and download the tokenizer from the Hub, from `main` rather than
+  /// the pinned commit: the one way this engine can reach the network.
   public func prepare() async throws {
     guard whisperKit == nil else { return }
     // Before WhisperKit is built: its tokenizer loader downloads the tokenizer from the Hub,
