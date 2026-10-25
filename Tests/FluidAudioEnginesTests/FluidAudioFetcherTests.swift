@@ -1,0 +1,136 @@
+import AudioModels
+import FluidAudio
+import Foundation
+import Testing
+
+@testable import FluidAudioEngines
+
+/// What the fetcher decides without the network: the commits FluidAudio downloads from, and
+/// whether a folder holds everything its loaders need. Every folder here is a temporary one
+/// with placeholder files.
+@Suite("FluidAudio fetcher")
+struct FluidAudioFetcherTests {
+  let temp = TempDir()
+  let fetcher = FluidAudioFetcher()
+
+  private func write(_ text: String = "x", to path: String) throws {
+    let url = temp.url.appending(path: path)
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(text.utf8).write(to: url)
+  }
+
+  private func remove(_ path: String) throws {
+    try FileManager.default.removeItem(at: temp.url.appending(path: path))
+  }
+
+  /// FluidAudio downloads most repositories from `main`. The overrides make every one of
+  /// ours come from the commit its entry pins, which is the commit its weights were hashed at.
+  @Test func makingAFetcherPinsEveryRepo() throws {
+    let overrides = ModelRegistry.revisionOverrides
+    for entry in FluidAudioModel.entries {
+      for pin in try #require(entry.sdk).pins {
+        #expect(overrides[pin.repo] == pin.revision, "\(pin.repo)")
+      }
+    }
+    #expect(FluidAudioModel.entries.count == 6)
+  }
+
+  /// The diarizer's loader reads the four compiled models and the PLDA parameters, and,
+  /// as its repository is pinned, deletes and downloads again a folder whose revision marker
+  /// names another commit. Either would happen inside the first transcription.
+  @Test func pyannoteIsCompleteOnlyWithEveryFileAndItsMarker() throws {
+    let source = try #require(ModelEntry.pyannoteDiarizer.sdk)
+    let folder = "speaker-diarization"
+    for name in [
+      "Segmentation.mlmodelc", "FBank.mlmodelc", "Embedding.mlmodelc", "PldaRho.mlmodelc",
+    ] {
+      try write(to: "\(folder)/\(name)/coremldata.bin")
+    }
+    try write(source.pins[0].revision + "\n", to: "\(folder)/.fluidaudio-revision")
+    #expect(!fetcher.isComplete(source, at: temp.url), "no PLDA parameters")
+
+    try write("{}", to: "\(folder)/plda-parameters.json")
+    #expect(fetcher.isComplete(source, at: temp.url))
+
+    try write(String(repeating: "0", count: 40) + "\n", to: "\(folder)/.fluidaudio-revision")
+    #expect(!fetcher.isComplete(source, at: temp.url), "a marker naming another commit")
+
+    try remove("\(folder)/.fluidaudio-revision")
+    #expect(!fetcher.isComplete(source, at: temp.url), "no marker")
+  }
+
+  /// Nemotron's loader deletes the whole folder unless the weights marker names the
+  /// checkpoint this release of FluidAudio expects, so files without it are not complete.
+  @Test func nemotronIsCompleteOnlyWithItsPresetAndTheWeightsMarker() throws {
+    let source = try #require(ModelEntry.nemotron3Diarizer.sdk)
+    guard case .nemotron(let config) = try #require(FluidAudioModel.of(.nemotron3Diarizer))
+    else {
+      Issue.record("Nemotron is not a Nemotron model")
+      return
+    }
+    let folder = "nemotron-3-diarization"
+    let bundle = "\(folder)/\(config.hubSubdirectory)/\(config.modelFileName)"
+    try write(to: "\(folder)/\(ModelNames.Nemotron3.silenceEmbeddingFile)")
+    try write(to: "\(bundle)/coremldata.bin")
+    #expect(!fetcher.isComplete(source, at: temp.url), "no weights marker")
+
+    let marker = "\(folder)/\(ModelNames.Nemotron3.weightsVersionFile)"
+    try write("preview\n", to: marker)
+    #expect(!fetcher.isComplete(source, at: temp.url), "a marker naming another checkpoint")
+
+    try write(ModelNames.Nemotron3.weightsVersion + "\n", to: marker)
+    #expect(fetcher.isComplete(source, at: temp.url))
+
+    // Another preset's bundle does not count: each is a different model.
+    try remove(bundle)
+    try write(to: "\(folder)/monolithic/Nemotron3Diarizer_offline.mlmodelc/coremldata.bin")
+    #expect(!fetcher.isComplete(source, at: temp.url))
+  }
+
+  /// A source that is none of the entries is no model the fetcher knows how to load.
+  @Test func anUnknownSourceIsNeverComplete() async throws {
+    let source = SDKSource(
+      sdk: FluidAudioFetcher.sdk,
+      pins: [.init(repo: "FluidInference/unknown", revision: String(repeating: "a", count: 40))],
+      weights: [], bytes: 1, folderExtension: "fluid")
+    #expect(!fetcher.isComplete(source, at: temp.url))
+    await #expect(throws: ModelInstallError.notDownloadable("FluidInference/unknown")) {
+      try await fetcher.fetch(source, into: temp.url) { _, _ in }
+    }
+  }
+
+  /// FluidAudio reports a fraction per call, and one install makes several calls that each
+  /// start again from zero. The installer shows what the fetcher reports, so it is bytes of
+  /// the whole download, out of the entry's total, and never goes back.
+  @Test func progressIsBytesOfTheWholeDownloadAndNeverGoesBack() {
+    let reports = Reports()
+    let meter = ProgressMeter(total: 1000) { reports.append($0, $1) }
+    for fraction in [0, 0.25, 0.5, 0.1, 0.75, 2, -1] { meter.report(fraction) }
+    meter.finish()
+    #expect(reports.all.map(\.0) == [0, 250, 500, 500, 750, 1000, 1000, 1000])
+    #expect(reports.all.allSatisfy { $0.1 == 1000 })
+  }
+}
+
+/// A scratch folder per test, removed when the test's value goes away. `@unchecked Sendable`:
+/// it only ever holds an immutable `URL`.
+final class TempDir: @unchecked Sendable {
+  let url: URL
+  init() {
+    url = FileManager.default.temporaryDirectory
+      .appending(path: "FluidAudioEnginesTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+  }
+  deinit { try? FileManager.default.removeItem(at: url) }
+}
+
+/// Collects progress reports from any thread.
+final class Reports: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [(Int64, Int64)] = []
+  func append(_ received: Int64, _ total: Int64) {
+    lock.withLock { items.append((received, total)) }
+  }
+  var all: [(Int64, Int64)] { lock.withLock { items } }
+}

@@ -31,8 +31,13 @@ import PackageDescription
 // Copied from Cadence's CadenceEngines at 824d462, without diarization. Apple frameworks only,
 // and no AudioModels: there is no model file to pin.
 //
+// `FluidAudioEngines` is FluidAudio's models as entries (Parakeet for transcription, pyannote
+// and Nemotron for diarization), each pinned to a commit, and the `SDKFetcher` that has
+// FluidAudio download them. The only target that imports FluidAudio, which is pinned exactly:
+// its folder names, markers and loaders are what the entries and the fetcher rely on.
+//
 // SwiftPM resolves every dependency of a package, so an app that links only AudioModels
-// still fetches mlx-swift once. Nothing it does not link is built into it.
+// still fetches mlx-swift and FluidAudio once. Nothing it does not link is built into it.
 let package = Package(
   name: "swift-audio-models",
   platforms: [.macOS(.v26), .iOS(.v26)],
@@ -43,9 +48,11 @@ let package = Package(
     .library(name: "SpeechTranscription", targets: ["SpeechTranscription"]),
     .library(name: "AppleSpeech", targets: ["AppleSpeech"]),
     .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
+    .library(name: "FluidAudioEngines", targets: ["FluidAudioEngines"]),
   ],
   dependencies: [
-    .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6")
+    .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6"),
+    .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.17.7"),
   ],
   targets: [
     .target(name: "AudioModels"),
@@ -69,6 +76,9 @@ let package = Package(
         .product(name: "MLXNN", package: "mlx-swift"),
       ],
       resources: [.copy("Resources/NOTICE.txt")]),
+    .target(
+      name: "FluidAudioEngines",
+      dependencies: ["AudioModels", .product(name: "FluidAudio", package: "FluidAudio")]),
     .testTarget(name: "AudioModelsTests", dependencies: ["AudioModels"]),
     .testTarget(
       name: "StemSeparationTests", dependencies: ["AudioModels", "StemSeparation"],
@@ -82,5 +92,11 @@ let package = Package(
     .testTarget(
       name: "SpeechSynthesisTests", dependencies: ["AudioModels", "MLXSupport", "SpeechSynthesis"],
       resources: [.copy("Fixtures")]),
+    .testTarget(
+      name: "FluidAudioEnginesTests",
+      dependencies: [
+        "AudioModels", "FluidAudioEngines", "StemSeparation",
+        .product(name: "FluidAudio", package: "FluidAudio"),
+      ]),
   ]
 )

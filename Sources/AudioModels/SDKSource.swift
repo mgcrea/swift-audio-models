@@ -50,6 +50,8 @@ public struct SDKSource: Hashable, Sendable {
 public protocol SDKFetcher: Sendable {
   /// Writes the SDK's layout into `folder`, which exists and is empty, from the pinned
   /// commits only, reporting bytes received out of the total. Cancellation should stop it.
+  /// The installer shows these reports as they come and adds none of its own, so the total is
+  /// `source.bytes` throughout and a fetch that succeeds ends on `(bytes, bytes)`.
   func fetch(
     _ source: SDKSource, into folder: URL,
     progress: @escaping @Sendable (_ received: Int64, _ total: Int64) -> Void

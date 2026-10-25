@@ -28,6 +28,8 @@ public struct License: Hashable, Sendable {
     name: "MIT", url: URL(string: "https://opensource.org/license/mit")!)
   public static let apache2 = License(
     name: "Apache 2.0", url: URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!)
+  public static let ccBy4 = License(
+    name: "CC BY 4.0", url: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
 }
 
 /// What a downloaded model is, which decides how it is installed and which separator runs it.
