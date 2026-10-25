@@ -82,6 +82,8 @@ public struct ModelEntry: Identifiable, Hashable, Sendable {
     /// for an app to remove.
     case packaged(URL)
     case huggingFace(HuggingFaceSource)
+    /// Downloaded by an SDK in its own layout, at pinned commits.
+    case sdk(SDKSource)
     /// Listed so the roadmap is visible; nothing to install yet.
     case planned
   }
@@ -120,8 +122,23 @@ public struct ModelEntry: Identifiable, Hashable, Sendable {
     if case .huggingFace(let source) = source { source } else { nil }
   }
 
+  public var sdk: SDKSource? {
+    if case .sdk(let source) = source { source } else { nil }
+  }
+
+  /// Whether the model is downloaded into the models folder, from Hugging Face or by an SDK:
+  /// what the store tracks, installs, claims and removes.
+  public var isDownloaded: Bool { huggingFace != nil || sdk != nil }
+
+  /// The extension of the installed folder, nil for a model that is not downloaded.
+  public var installedExtension: String? {
+    huggingFace?.format.installedExtension ?? sdk?.folderExtension
+  }
+
   public var isPlanned: Bool { source == .planned }
 
   /// What a download costs, for the size shown before it starts and the progress bar.
-  public var totalBytes: Int64 { huggingFace?.files.reduce(0) { $0 + $1.bytes } ?? 0 }
+  public var totalBytes: Int64 {
+    (huggingFace?.files.reduce(0) { $0 + $1.bytes } ?? 0) + (sdk?.bytes ?? 0)
+  }
 }

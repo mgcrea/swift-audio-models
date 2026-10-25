@@ -67,6 +67,74 @@ enum Fixture {
           format: .mlx)),
       license: .mit)
   }
+
+  /// A model an SDK fetches: one pinned weight under `m/weights`, beside a config the SDK
+  /// needs but the registry does not pin.
+  static let sdkEntry = ModelEntry(
+    id: "fake-sdk", step: .transcribe, displayName: "Fake", summary: "",
+    source: .sdk(
+      SDKSource(
+        sdk: "fake", pins: [.init(repo: "o/r", revision: String(repeating: "a", count: 40))],
+        weights: [
+          ModelFile(
+            path: "m/weights/weight.bin", bytes: Int64(weights.count), sha256: sha256Hex(weights))
+        ],
+        bytes: Int64(weights.count), folderExtension: "fake")),
+    license: .mit)
+}
+
+/// Stands in for an SDK's own downloader: writes the fixture's layout into the folder it is
+/// given, or waits until cancelled, or writes a wrong weight, or leaves a file out so the
+/// download is not complete.
+final class FakeSDKFetcher: SDKFetcher, @unchecked Sendable {
+  enum Behaviour {
+    case writes
+    case waits
+    case writesAWrongWeight
+    /// Leaves out the unpinned config, which only `isComplete` notices.
+    case leavesAFileOut
+  }
+  static let config = "m/config.json"
+
+  private let behaviour: Behaviour
+  private let lock = NSLock()
+  private var calls = 0
+  /// How many times `fetch` started.
+  var fetches: Int { lock.withLock { calls } }
+
+  init(_ behaviour: Behaviour = .writes) { self.behaviour = behaviour }
+
+  func fetch(
+    _ source: SDKSource, into folder: URL,
+    progress: @escaping @Sendable (_ received: Int64, _ total: Int64) -> Void
+  ) async throws {
+    lock.withLock { calls += 1 }
+    progress(0, source.bytes)
+    if behaviour == .waits {
+      while true {
+        try Task.checkCancellation()
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+    let weight = behaviour == .writesAWrongWeight ? Data(count: 4096) : Fixture.weights
+    try write(weight, to: folder.appending(path: "m/weights/weight.bin"))
+    progress(source.bytes / 2, source.bytes)
+    if behaviour != .leavesAFileOut {
+      try write(Data("{}".utf8), to: folder.appending(path: Self.config))
+    }
+    progress(source.bytes, source.bytes)
+  }
+
+  func isComplete(_ source: SDKSource, at folder: URL) -> Bool {
+    FileManager.default.fileExists(
+      atPath: folder.appending(path: Self.config).path(percentEncoded: false))
+  }
+
+  private func write(_ data: Data, to url: URL) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try data.write(to: url)
+  }
 }
 
 /// Serves bytes by URL path suffix. Behaviour per suffix: normal data, an error, hanging

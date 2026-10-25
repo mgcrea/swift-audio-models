@@ -7,4 +7,8 @@ public enum ModelStep: String, CaseIterable, Sendable {
   case chords
   /// Text to speech in a voice taken from a reference clip.
   case speak
+  /// Speech to text.
+  case transcribe
+  /// Who spoke when.
+  case diarize
 }

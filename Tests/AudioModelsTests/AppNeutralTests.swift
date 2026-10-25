@@ -26,6 +26,12 @@ struct AppNeutralTests {
     #expect(ModelStep.speak.rawValue == "speak")
   }
 
+  /// Transcription and diarization are steps too, with raw values that name defaults keys.
+  @Test func transcribingAndDiarizingAreSteps() {
+    #expect(ModelStep.transcribe.rawValue == "transcribe")
+    #expect(ModelStep.diarize.rawValue == "diarize")
+  }
+
   @Test @MainActor func aStoreReportsItsOwnKeys() {
     let store = ModelStore(
       installer: ModelInstaller(locations: ModelLocations(root: TempDir().url)),
@@ -38,7 +44,7 @@ struct AppNeutralTests {
     let errors: [ModelInstallError] = [
       .notDownloadable("x"), .network("timed out"), .fileMismatch(path: "a/b", repo: "o/r"),
       .diskFull, .notEnoughSpace(needed: 2_000_000, available: 1_000_000),
-      .compileFailed("bad"),
+      .compileFailed("bad"), .incomplete("x"),
     ]
     for error in errors {
       let text = error.errorDescription ?? ""

@@ -16,6 +16,8 @@ public enum ModelInstallError: Error, Equatable, LocalizedError {
   /// Refused before the first byte: the volume has less free space than the install needs.
   case notEnoughSpace(needed: Int64, available: Int64)
   case compileFailed(String)
+  /// An SDK's download ended with a file it needs missing, which the SDK itself reports.
+  case incomplete(String)
 
   public var errorDescription: String? {
     switch self {
@@ -33,6 +35,8 @@ public enum ModelInstallError: Error, Equatable, LocalizedError {
         + "\(Self.bytes(available)) is free. Free up some space and try again."
     case .compileFailed(let detail):
       "The model downloaded but couldn't be prepared: \(detail)."
+    case .incomplete(let name):
+      "The download of \(name) finished without every file it needs. Try again."
     }
   }
 
@@ -43,8 +47,10 @@ public enum ModelInstallError: Error, Equatable, LocalizedError {
 
 /// Downloads a model's files one by one into a staging folder of its own, checks each against
 /// the registry, compiles a Core ML package (MLX weights need nothing) and moves the result
-/// into place. Anything that stops it (an error or cancellation) deletes that staging folder,
-/// so a model is either fully installed or not there at all.
+/// into place. A model an SDK downloads is fetched by that SDK's `SDKFetcher` into the same
+/// staging folder, its pinned weights checked, and the folder moved into place as it is.
+/// Anything that stops it (an error or cancellation) deletes that staging folder, so a model
+/// is either fully installed or not there at all.
 ///
 /// A download that stops starts again from the first byte: there is no resuming. URLSession's
 /// resume data only exists for a task cancelled with `cancel(byProducingResumeData:)`, would
@@ -54,18 +60,22 @@ public struct ModelInstaller: Sendable {
   public let locations: ModelLocations
   private let fetcher: any FileFetcher
   private let compiler: any ModelCompiler
+  private let sdkFetchers: [String: any SDKFetcher]
   private let freeSpace: @Sendable (URL) -> Int64?
 
   /// `freeSpace` answers how many bytes can be written at a URL, nil when the volume will not
-  /// say; a test hands in a fixed figure.
+  /// say; a test hands in a fixed figure. `sdkFetchers` holds the downloader of each SDK the
+  /// app links, by `SDKSource.sdk`; a model whose SDK is missing is not downloadable.
   public init(
     locations: ModelLocations, fetcher: any FileFetcher = URLSessionFetcher(),
     compiler: any ModelCompiler = CoreMLCompiler(),
+    sdkFetchers: [String: any SDKFetcher] = [:],
     freeSpace: @escaping @Sendable (URL) -> Int64? = ModelInstaller.availableCapacity
   ) {
     self.locations = locations
     self.fetcher = fetcher
     self.compiler = compiler
+    self.sdkFetchers = sdkFetchers
     self.freeSpace = freeSpace
   }
 
@@ -93,6 +103,9 @@ public struct ModelInstaller: Sendable {
   public func install(
     _ entry: ModelEntry, progress: @escaping @Sendable (InstallProgress) -> Void
   ) async throws -> URL {
+    if let source = entry.sdk {
+      return try await install(entry, from: source, progress: progress)
+    }
     guard let source = entry.huggingFace else {
       throw ModelInstallError.notDownloadable(entry.id)
     }
@@ -145,29 +158,81 @@ public struct ModelInstaller: Sendable {
         throw error
       }
       let target = locations.installed(for: entry.id, source: source)
-      if files.fileExists(atPath: target.path(percentEncoded: false)) {
-        // Installed meanwhile, by another app sharing the folder: its files stay, as it may
-        // be loading them. A move is a rename, so a target that exists is complete.
-        try? files.removeItem(at: prepared)
-      } else {
-        do {
-          try Self.mappingDiskFull { try files.moveItem(at: prepared, to: target) }
-        } catch {
-          // A compiled Core ML model sits in the temporary folder, outside staging.
-          try? files.removeItem(at: prepared)
-          throw error
-        }
-      }
-      // In a shared folder another app may still run an older revision: the store prunes
-      // there, by the apps' claims.
-      if locations.sharing == nil {
-        Self.removeEverything(in: locations.folder(for: entry.id), except: target)
-      }
+      try place(prepared, at: target, for: entry.id)
       try? files.removeItem(at: staging)
       return target
     } catch {
       try? files.removeItem(at: staging)
       throw error
+    }
+  }
+
+  /// The SDK's half of `install`: its fetcher writes the SDK's layout straight into the
+  /// staging folder, which, once the pinned weights check out and the SDK finds nothing
+  /// missing, is itself renamed to the installed folder.
+  private func install(
+    _ entry: ModelEntry, from source: SDKSource,
+    progress: @escaping @Sendable (InstallProgress) -> Void
+  ) async throws -> URL {
+    guard let sdkFetcher = sdkFetchers[source.sdk], let target = locations.installed(for: entry)
+    else { throw ModelInstallError.notDownloadable(entry.id) }
+    let files = FileManager.default
+    let staging = locations.staging(for: entry.id, run: UUID())
+    try Self.mappingDiskFull { try locations.createRoot() }
+    // Nothing is compiled beside the download, so the bytes are the peak.
+    if let available = freeSpace(locations.root), available < source.bytes {
+      throw ModelInstallError.notEnoughSpace(needed: source.bytes, available: available)
+    }
+    do {
+      try Self.mappingDiskFull {
+        try files.createDirectory(at: staging, withIntermediateDirectories: true)
+      }
+      progress(.downloading(received: 0, total: source.bytes))
+      do {
+        try await sdkFetcher.fetch(source, into: staging) { received, total in
+          progress(.downloading(received: received, total: total))
+        }
+      } catch {
+        throw Self.fetchError(error)
+      }
+      try Task.checkCancellation()
+      let repo = source.pins[0].repo
+      for file in source.weights {
+        try Self.verify(staging.appending(path: file.path), against: file, repo: repo)
+      }
+      guard sdkFetcher.isComplete(source, at: staging) else {
+        throw ModelInstallError.incomplete(entry.displayName)
+      }
+      try place(staging, at: target, for: entry.id)
+      try? files.removeItem(at: staging)
+      return target
+    } catch {
+      try? files.removeItem(at: staging)
+      throw error
+    }
+  }
+
+  /// Moves what an install prepared to `target`, then, in a private folder, removes the older
+  /// revisions beside it. `prepared` is gone afterwards, whether or not the move happened.
+  private func place(_ prepared: URL, at target: URL, for id: String) throws {
+    let files = FileManager.default
+    if files.fileExists(atPath: target.path(percentEncoded: false)) {
+      // Installed meanwhile, by another app sharing the folder: its files stay, as it may
+      // be loading them. A move is a rename, so a target that exists is complete.
+      try? files.removeItem(at: prepared)
+    } else {
+      do {
+        try Self.mappingDiskFull { try files.moveItem(at: prepared, to: target) }
+      } catch {
+        // A compiled Core ML model sits in the temporary folder, outside staging.
+        try? files.removeItem(at: prepared)
+        throw error
+      }
+    }
+    // In a shared folder another app may still run an older revision: the store prunes
+    // there, by the apps' claims.
+    if locations.sharing == nil {
+      Self.removeEverything(in: locations.folder(for: id), except: target)
     }
   }
 
@@ -194,20 +259,29 @@ public struct ModelInstaller: Sendable {
   ) async throws -> URL {
     do {
       return try await fetcher.fetch(source.url(for: file), progress: progress)
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch let error as URLError where error.code == .cancelled {
-      throw CancellationError()
     } catch let error as HTTPStatusError where error.status == 404 {
       throw ModelInstallError.fileMismatch(path: file.path, repo: source.repo)
-    } catch let error as HTTPStatusError {
-      throw ModelInstallError.network("HTTP \(error.status)")
-    } catch let error as ModelInstallError {
-      throw error
-    } catch  where Self.isDiskFull(error) {
-      throw ModelInstallError.diskFull
     } catch {
-      throw ModelInstallError.network(error.localizedDescription)
+      throw Self.fetchError(error)
+    }
+  }
+
+  /// What a failed download is reported as, from either kind of fetcher: a cancellation stays
+  /// one, a full disk says so, and anything else is the network's.
+  private static func fetchError(_ error: any Error) -> any Error {
+    switch error {
+    case is CancellationError:
+      CancellationError()
+    case let error as URLError where error.code == .cancelled:
+      CancellationError()
+    case let error as HTTPStatusError:
+      ModelInstallError.network("HTTP \(error.status)")
+    case let error as ModelInstallError:
+      error
+    case _ where isDiskFull(error):
+      ModelInstallError.diskFull
+    default:
+      ModelInstallError.network(error.localizedDescription)
     }
   }
 

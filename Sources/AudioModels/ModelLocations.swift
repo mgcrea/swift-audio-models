@@ -1,9 +1,9 @@
 import Foundation
 
 /// Where models live on disk. One folder per model id; inside it a `staging-<UUID>` folder
-/// per download while it runs, and `<revision>.mlmodelc` (Core ML) or `<revision>.mlx` (MLX
-/// weights) once it is ready, so a newer pinned revision never mixes with the files of an
-/// older one.
+/// per download while it runs, and `<revision>.mlmodelc` (Core ML), `<revision>.mlx` (MLX
+/// weights) or `<revision>.<folderExtension>` (an SDK's layout) once it is ready, so a newer
+/// pinned revision never mixes with the files of an older one.
 public struct ModelLocations: Sendable {
   /// What a folder shared by several apps needs to know about the app using it.
   public struct Sharing: Sendable, Equatable {
@@ -133,6 +133,18 @@ public struct ModelLocations: Sendable {
   /// Where `source`, installed as model `id`, lives once ready.
   public func installed(for id: String, source: HuggingFaceSource) -> URL {
     installed(for: id, revision: source.revision, format: source.format)
+  }
+
+  /// Where `entry` lives once ready, whichever way it is downloaded; nil for one that is not.
+  public func installed(for entry: ModelEntry) -> URL? {
+    switch entry.source {
+    case .huggingFace(let source):
+      installed(for: entry.id, source: source)
+    case .sdk(let source):
+      folder(for: entry.id).appending(path: source.folderName, directoryHint: .isDirectory)
+    case .bundled, .packaged, .planned:
+      nil
+    }
   }
 
   /// Bytes on disk under the root, for the Models pane's footer.

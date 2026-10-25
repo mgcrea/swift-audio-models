@@ -74,7 +74,7 @@ public final class ModelStore {
     } else {
       Self.removeUnlistedModels(in: locations, keeping: registry)
     }
-    for entry in registry where entry.huggingFace != nil {
+    for entry in registry where entry.isDownloaded {
       // In a shared folder only this app's: another's may be downloading now.
       for staging in locations.ownStagingFolders(for: entry.id) {
         try? FileManager.default.removeItem(at: staging)
@@ -96,7 +96,7 @@ public final class ModelStore {
   private static func removeUnlistedModels(
     in locations: ModelLocations, keeping registry: [ModelEntry]
   ) {
-    let listed = Set(registry.filter { $0.huggingFace != nil }.map(\.id))
+    let listed = Set(registry.filter(\.isDownloaded).map(\.id))
     let files = FileManager.default
     let children =
       (try? files.contentsOfDirectory(
@@ -134,7 +134,7 @@ public final class ModelStore {
     case .packaged(let url):
       return FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
         ? .ready(url) : .failed("\(entry.displayName) is missing from the app.")
-    case .huggingFace:
+    case .huggingFace, .sdk:
       return states[entry.id] ?? .notInstalled
     }
   }
@@ -156,7 +156,7 @@ public final class ModelStore {
     case .bundled, .packaged:
       if case .ready(let url)? = state(of: entry) { return url }
       return nil
-    case .huggingFace:
+    case .huggingFace, .sdk:
       return installed[entry.id]
     }
   }
@@ -164,16 +164,16 @@ public final class ModelStore {
   /// What an entry shows when nothing is running: ready, outdated or not installed, from
   /// what is usable rather than from the disk.
   private func restingState(of entry: ModelEntry) -> InstallState {
-    guard let url = installed[entry.id], let source = entry.huggingFace else {
+    guard let url = installed[entry.id], let current = locations.installed(for: entry) else {
       return .notInstalled
     }
-    return url == locations.installed(for: entry.id, source: source)
-      ? .ready(url) : .outdated(url)
+    return url == current ? .ready(url) : .outdated(url)
   }
 
   private func diskState(of entry: ModelEntry) -> InstallState {
-    guard let source = entry.huggingFace else { return .notInstalled }
-    let current = locations.installed(for: entry.id, source: source)
+    guard let current = locations.installed(for: entry),
+      let installedExtension = entry.installedExtension
+    else { return .notInstalled }
     if FileManager.default.fileExists(atPath: current.path(percentEncoded: false)) {
       return .ready(current)
     }
@@ -182,9 +182,8 @@ public final class ModelStore {
       (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))
       ?? []
     // Rebuilt from `folder` (not the enumerated URL) so it matches byte-for-byte what
-    // `locations.installed(for:source:)` would produce: `contentsOfDirectory` can hand back a
-    // URL with `/var` resolved to `/private/var`, which otherwise compares unequal.
-    let installedExtension = source.format.installedExtension
+    // `locations.installed(for:)` would produce: `contentsOfDirectory` can hand back a URL
+    // with `/var` resolved to `/private/var`, which otherwise compares unequal.
     if let older = children.first(where: { $0.pathExtension == installedExtension }) {
       return .outdated(folder.appending(path: older.lastPathComponent, directoryHint: .isDirectory))
     }
@@ -198,7 +197,7 @@ public final class ModelStore {
   @discardableResult
   public func install(_ entry: ModelEntry) -> Task<Void, Never> {
     if let running = tasks[entry.id] { return running }
-    guard let source = entry.huggingFace else { return Task {} }
+    guard let target = locations.installed(for: entry) else { return Task {} }
     if case .ready? = state(of: entry) { return Task {} }
     let id = entry.id
     let step = entry.step
@@ -212,7 +211,6 @@ public final class ModelStore {
     // starting alongside it, means two runs never write the same model's folder at once, and
     // it is seldom long: the time the old run takes to reach its next cancellation check.
     let previous = unwinding[id]?.task
-    let target = locations.installed(for: id, source: source)
     let task = Task { [weak self] in
       await previous?.value
       let result: Result<URL, any Error>
@@ -282,7 +280,7 @@ public final class ModelStore {
   }
 
   public func uninstall(_ entry: ModelEntry) {
-    guard entry.huggingFace != nil else { return }
+    guard entry.isDownloaded else { return }
     abandon(entry.id)
     // Invalidate any run still unwinding after cancellation, so its late progress or
     // result (which can arrive after a *new* install has already started) is ignored
@@ -339,7 +337,7 @@ public final class ModelStore {
   /// call it when they become active and before a run. An entry with an install running is
   /// left alone, and so is a failure whose message still stands.
   public func refresh() {
-    for entry in registry where entry.huggingFace != nil && tasks[entry.id] == nil {
+    for entry in registry where entry.isDownloaded && tasks[entry.id] == nil {
       let state = diskState(of: entry)
       switch state {
       case .ready(let url), .outdated(let url): installed[entry.id] = url
@@ -377,8 +375,8 @@ public final class ModelStore {
     guard let sharing = locations.sharing else { return true }
     var models: [String: [String]] = [:]
     for entry in registry {
-      guard let source = entry.huggingFace else { continue }
-      var names = [locations.installed(for: entry.id, source: source).lastPathComponent]
+      guard let pinned = locations.installed(for: entry) else { continue }
+      var names = [pinned.lastPathComponent]
       if let url = installed[entry.id], !names.contains(url.lastPathComponent) {
         names.append(url.lastPathComponent)
       }
@@ -422,8 +420,8 @@ public final class ModelStore {
     defaults.set(id, forKey: activeKey(step))
   }
 
-  /// The installed model the step should load (a compiled Core ML model or a folder of MLX
-  /// weights, as its entry's format says), or nil when the step has no usable model.
+  /// The installed model the step should load (a compiled Core ML model, a folder of MLX
+  /// weights or an SDK's folder, as its entry says), or nil when the step has no usable model.
   public func installedURL(for step: ModelStep) -> URL? {
     guard let id = activeID(for: step), let entry = registry.first(where: { $0.id == id })
     else { return nil }
