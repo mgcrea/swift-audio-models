@@ -1,5 +1,4 @@
 import AudioModels
-import FluidAudioEngines
 import Foundation
 import SpeechTranscription
 import Testing
@@ -138,20 +137,31 @@ struct WhisperKitTests {
     }
   }
 
-  /// The three compiled models are not enough: without `tokenizer.json` where WhisperKit
-  /// looks, it downloads one from the Hub, from `main`, inside the first transcription.
+  /// The three compiled models are not enough: without every file WhisperKit's local
+  /// tokenizer load reads, it downloads the tokenizer from the Hub, from `main`, inside the
+  /// first transcription. A folder missing `tokenizer_config.json` is one of those.
   @Test func isCompleteNeedsTheTokenizer() throws {
     let source = try #require(ModelEntry.whisperLargeV3Turbo.sdk)
     let fetcher = WhisperKitFetcher()
+    let tokenizer = "models/openai/whisper-large-v3"
     for name in ["AudioEncoder", "TextDecoder", "MelSpectrogram"] {
       try write(to: "models/argmaxinc/whisperkit-coreml/\(variant)/\(name).mlmodelc/coremldata.bin")
     }
     #expect(!fetcher.isComplete(source, at: temp.url), "no tokenizer")
     #expect(!WhisperKitFetcher.isComplete(source, at: temp.url))
 
-    try write("{}", to: "models/openai/whisper-large-v3/tokenizer.json")
+    try write("{}", to: "\(tokenizer)/tokenizer.json")
+    try write("{}", to: "\(tokenizer)/config.json")
+    #expect(!fetcher.isComplete(source, at: temp.url), "no tokenizer_config.json")
+    #expect(!WhisperKitFetcher.isComplete(source, at: temp.url))
+
+    try write("{}", to: "\(tokenizer)/tokenizer_config.json")
     #expect(fetcher.isComplete(source, at: temp.url))
     #expect(WhisperKitFetcher.isComplete(source, at: temp.url))
+
+    try FileManager.default.removeItem(at: temp.url.appending(path: "\(tokenizer)/config.json"))
+    #expect(!fetcher.isComplete(source, at: temp.url), "no config.json")
+    try write("{}", to: "\(tokenizer)/config.json")
 
     try FileManager.default.removeItem(
       at: temp.url.appending(
@@ -171,9 +181,30 @@ struct WhisperKitTests {
     }
   }
 
+  /// Another SDK's transcription model, built here rather than taken from FluidAudioEngines,
+  /// which this product does not link; and an entry with nothing to download.
   @Test func aParakeetIsNotAWhisper() {
+    let parakeet = ModelEntry(
+      id: "parakeet-tdt-0.6b-v3", step: .transcribe, displayName: "Parakeet TDT v3",
+      summary: "Not a Whisper.",
+      source: .sdk(
+        SDKSource(
+          sdk: "fluidaudio",
+          pins: [
+            .init(
+              repo: "FluidInference/parakeet-tdt-0.6b-v3-coreml",
+              revision: "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe")
+          ],
+          weights: [], bytes: 1, folderExtension: "fluid")),
+      license: .ccBy4)
     #expect(throws: WhisperKitEngineError.wrongModel("parakeet-tdt-0.6b-v3")) {
-      try WhisperKitEngine(entry: .parakeetV3, folder: temp.url)
+      try WhisperKitEngine(entry: parakeet, folder: temp.url)
+    }
+    let planned = ModelEntry(
+      id: "planned", step: .transcribe, displayName: "Planned", summary: "Nothing yet.",
+      source: .planned, license: .mit)
+    #expect(throws: WhisperKitEngineError.wrongModel("planned")) {
+      try WhisperKitEngine(entry: planned, folder: temp.url)
     }
   }
 

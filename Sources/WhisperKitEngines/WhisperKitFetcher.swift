@@ -41,9 +41,11 @@ public struct WhisperKitFetcher: SDKFetcher {
     meter.finish()
   }
 
-  /// The three compiled models and the tokenizer. Without `tokenizer.json` where WhisperKit
-  /// looks, its loader downloads one from the Hub, from `main`, inside the first
-  /// transcription, whatever `download` says.
+  /// The three compiled models and the tokenizer's three files. Without `tokenizer.json`, or
+  /// with it but no `tokenizer_config.json`, WhisperKit's local load fails and its loader
+  /// downloads the tokenizer from the Hub, from `main`, inside the first transcription,
+  /// whatever `download` says. `config.json` is read when present, so it is required too:
+  /// the fetcher downloads it, and a folder without it is not what was installed.
   public func isComplete(_ source: SDKSource, at folder: URL) -> Bool {
     Self.isComplete(source, at: folder)
   }
@@ -53,42 +55,12 @@ public struct WhisperKitFetcher: SDKFetcher {
     guard WhisperModel.isWhisper(source) else { return false }
     let files = FileManager.default
     let variant = folder.appending(path: WhisperModel.variantPath, directoryHint: .isDirectory)
-    let tokenizer = folder.appending(path: "\(WhisperModel.tokenizerPath)/tokenizer.json")
+    let tokenizer = folder.appending(path: WhisperModel.tokenizerPath, directoryHint: .isDirectory)
     return WhisperModel.compiledModels.allSatisfy {
       files.fileExists(atPath: variant.appending(path: $0).path)
-    } && files.fileExists(atPath: tokenizer.path)
-  }
-}
-
-/// Turns the Hub's fractions into bytes of the whole download, and never goes back: the
-/// installer shows what this reports, as it comes. FluidAudioEngines' meter, mirrored rather
-/// than shared, since neither product links the other.
-final class ProgressMeter: @unchecked Sendable {
-  private let total: Int64
-  private let onReport: @Sendable (_ received: Int64, _ total: Int64) -> Void
-  /// Held across `onReport` too, so reports from the Hub's queues reach the installer in
-  /// order.
-  private let lock = NSLock()
-  private var received: Int64 = 0
-
-  init(total: Int64, report: @escaping @Sendable (_ received: Int64, _ total: Int64) -> Void) {
-    self.total = total
-    self.onReport = report
-  }
-
-  func report(_ fraction: Double) {
-    let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
-    lock.withLock {
-      received = max(received, Int64(clamped * Double(total)))
-      onReport(received, total)
     }
-  }
-
-  /// The last report, once the download is done: the whole of it.
-  func finish() {
-    lock.withLock {
-      received = total
-      onReport(total, total)
-    }
+      && WhisperModel.tokenizerFiles.allSatisfy {
+        files.fileExists(atPath: tokenizer.appending(path: $0).path)
+      }
   }
 }

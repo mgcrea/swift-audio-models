@@ -32,8 +32,8 @@ public actor WhisperKitEngine: TranscriptionEngine {
 
   public func prepare() async throws {
     guard whisperKit == nil else { return }
-    // Before WhisperKit is built: its tokenizer loader downloads a missing tokenizer from the
-    // Hub, from `main`, whatever `download` says.
+    // Before WhisperKit is built: its tokenizer loader downloads the tokenizer from the Hub,
+    // from `main`, whatever `download` says, when a file it reads is missing.
     guard WhisperKitFetcher.isComplete(source, at: folder) else {
       throw WhisperKitEngineError.notInstalled(entry.displayName)
     }
@@ -223,7 +223,7 @@ public enum WhisperKitEngineError: Error, Equatable, LocalizedError {
   case notLoaded
   /// An entry handed to the engine that is not the Whisper it runs.
   case wrongModel(String)
-  /// The folder lacks a compiled model or the tokenizer. WhisperKit would download a missing
+  /// The folder lacks a compiled model or a tokenizer file. WhisperKit would download the
   /// tokenizer in the middle of a transcription, with no progress shown; the engine refuses
   /// instead.
   case notInstalled(String)

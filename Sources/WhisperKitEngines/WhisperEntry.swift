@@ -60,7 +60,8 @@ enum WhisperModel {
     repo: "openai/whisper-large-v3",
     revision: "06f233fe06e710322aca913c1bc4249a0d71fce1")
 
-  /// What the tokenizer loader reads; `tokenizer.json` is the one it cannot do without.
+  /// What the tokenizer loader reads. Its local load fails without either of the first two,
+  /// and then it downloads the tokenizer from `main`.
   static let tokenizerFiles = ["tokenizer.json", "tokenizer_config.json", "config.json"]
 
   /// The compiled models WhisperKit loads from the variant folder.

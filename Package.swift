@@ -122,7 +122,7 @@ let package = Package(
     .testTarget(
       name: "WhisperKitEnginesTests",
       dependencies: [
-        "AudioModels", "FluidAudioEngines", "SpeechTranscription", "WhisperKitEngines",
+        "AudioModels", "SpeechTranscription", "WhisperKitEngines",
         .product(name: "WhisperKit", package: "WhisperKit"),
       ]),
   ]

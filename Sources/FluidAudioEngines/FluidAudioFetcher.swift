@@ -114,36 +114,3 @@ public struct FluidAudioFetcher: SDKFetcher {
       && assets.allSatisfy { files.fileExists(atPath: directory.appending(path: $0).path) }
   }
 }
-
-/// Turns FluidAudio's fractions into bytes of the whole download. One install makes several
-/// FluidAudio calls (one per ASR model, two for the diarizer), each reporting from zero again,
-/// so the bar never goes back: the installer shows what this reports, as it comes.
-final class ProgressMeter: @unchecked Sendable {
-  private let total: Int64
-  private let onReport: @Sendable (_ received: Int64, _ total: Int64) -> Void
-  /// Held across `onReport` too, so reports from FluidAudio's several queues reach the
-  /// installer in order.
-  private let lock = NSLock()
-  private var received: Int64 = 0
-
-  init(total: Int64, report: @escaping @Sendable (_ received: Int64, _ total: Int64) -> Void) {
-    self.total = total
-    self.onReport = report
-  }
-
-  func report(_ fraction: Double) {
-    let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
-    lock.withLock {
-      received = max(received, Int64(clamped * Double(total)))
-      onReport(received, total)
-    }
-  }
-
-  /// The last report, once the download is done: the whole of it.
-  func finish() {
-    lock.withLock {
-      received = total
-      onReport(total, total)
-    }
-  }
-}
