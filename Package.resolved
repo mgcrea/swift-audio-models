@@ -1,6 +1,15 @@
 {
-  "originHash" : "ccab601bd534e7a89c6a009987be38acc06da14c7809b8bce8644db383ab6994",
+  "originHash" : "6ce56a055cf29b16004b549e51a6dfb04c1713806cd85e3ce1fc2a6f4ee32597",
   "pins" : [
+    {
+      "identity" : "fluidaudio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/FluidInference/FluidAudio",
+      "state" : {
+        "revision" : "503b4bd1bbf7220882de39fe8ae6716aae4132da",
+        "version" : "0.17.7"
+      }
+    },
     {
       "identity" : "mlx-swift",
       "kind" : "remoteSourceControl",
