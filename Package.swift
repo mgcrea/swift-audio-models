@@ -51,8 +51,8 @@ import PackageDescription
 // snippets that do not compile against the tagged release; its Sources/FluidAudioCLI/ is the
 // only trustworthy record of its call sites. A project whose own docs lie about its API is not
 // one to let SwiftPM bump silently, and the entries' folder names and markers depend on it.
-// WhisperKit is exact for that reason and the one given for it above. A bump of either is a deliberate change
-// that re-reads the SDK and runs the live suites.
+// WhisperKit is exact for that reason and the one given for it above. A bump of either is a
+// deliberate change that re-reads the SDK and runs the live suites.
 //
 // SwiftPM resolves every dependency of a package, so an app that links only AudioModels
 // still fetches mlx-swift, FluidAudio and WhisperKit once. Nothing it does not link is built

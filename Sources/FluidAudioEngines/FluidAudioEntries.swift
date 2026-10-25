@@ -3,9 +3,9 @@ import Foundation
 
 /// The speech models FluidAudio downloads and runs. Each repository is pinned to the commit its
 /// weights were read at from the Hugging Face API (2026-10-25), never `main`, which is where
-/// FluidAudio itself downloads most of them from. `bytes` sums what FluidAudio fetches for the model: its
-/// `.mlmodelc` folders, its vocabulary and every root `*.json` and `*.txt`, not the repository,
-/// which carries every variant. Which of them an app offers is the app's registry.
+/// FluidAudio itself downloads most of them from. `bytes` sums what FluidAudio fetches for the
+/// model: its `.mlmodelc` folders, its vocabulary and every root `*.json` and `*.txt`, not the
+/// repository, which carries every variant. Which of them an app offers is the app's registry.
 ///
 /// To read them again for a bump: `GET https://huggingface.co/api/models/<repo>/revision/main`
 /// for the commit, then `.../tree/<commit>?recursive=1&expand=1` for each file's `size` and
