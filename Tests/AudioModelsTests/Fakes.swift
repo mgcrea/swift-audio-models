@@ -98,6 +98,8 @@ final class FakeSDKFetcher: SDKFetcher, @unchecked Sendable {
     /// Writes every file, then cancels its task from `isComplete`: a cancel that arrives while
     /// the weights are checked, after the last check that follows the fetch.
     case cancelsWhileChecking
+    /// Waits until cancelled, then throws what a broken connection would, not a cancellation.
+    case failsOnceCancelled
   }
   static let config = "m/config.json"
 
@@ -120,6 +122,10 @@ final class FakeSDKFetcher: SDKFetcher, @unchecked Sendable {
         try Task.checkCancellation()
         try await Task.sleep(for: .milliseconds(5))
       }
+    }
+    if behaviour == .failsOnceCancelled {
+      while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+      throw URLError(.networkConnectionLost)
     }
     let weight = behaviour == .writesAWrongWeight ? Data(count: 4096) : Fixture.weights
     try write(weight, to: folder.appending(path: "m/weights/weight.bin"))

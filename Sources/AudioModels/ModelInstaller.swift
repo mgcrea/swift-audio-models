@@ -193,6 +193,10 @@ public struct ModelInstaller: Sendable {
           progress(.downloading(received: received, total: total))
         }
       } catch {
+        // An SDK cancelled halfway may throw what the cancel broke (a closed connection, a
+        // file it was still writing) rather than a cancellation: the user cancelled, and an
+        // error would say the download failed.
+        if Task.isCancelled { throw CancellationError() }
         throw Self.fetchError(error)
       }
       try Task.checkCancellation()

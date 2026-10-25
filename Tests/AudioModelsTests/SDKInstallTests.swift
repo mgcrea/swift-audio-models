@@ -96,6 +96,19 @@ struct SDKInstallTests {
     #expect(!exists(target))
   }
 
+  /// An SDK cancelled halfway can throw what the cancel broke instead of a cancellation: the
+  /// user cancelled, so it is still a cancel, not a failed download.
+  @Test func aCancelWinsOverTheErrorTheSDKThrows() async throws {
+    let fetcher = FakeSDKFetcher(.failsOnceCancelled)
+    let installer = installer(fetcher)
+    let entry = entry
+    let task = Task { try await installer.install(entry) { _ in } }
+    while fetcher.fetches == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(locations.stagingFolders(for: entry.id).isEmpty)
+  }
+
   /// The cancel lands once the fetch has returned: nothing installs.
   @Test func aCancelAfterTheFetchInstallsNothing() async {
     // A task of its own, so the cancel stops the install and not the test.
