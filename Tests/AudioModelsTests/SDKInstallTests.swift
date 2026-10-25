@@ -158,6 +158,58 @@ struct SDKInstallTests {
     #expect(claim.models[entry.id] == [pinned])
   }
 
+  /// The store over a shared folder, where Pupitre's claim may keep a revision Pochette drops.
+  @MainActor
+  private func sharedStore(pupitreClaims: [String] = []) throws -> ModelStore {
+    let shared = ModelLocations(
+      root: temp.url, sharing: .init(appID: "io.mgcrea.pochette", appName: "Pochette"))
+    if !pupitreClaims.isEmpty {
+      try ModelClaims.write(
+        ModelClaim(name: "Pupitre", models: [entry.id: pupitreClaims]),
+        appID: "io.mgcrea.pupitre", in: temp.url)
+    }
+    return ModelStore(
+      installer: ModelInstaller(
+        locations: shared, fetcher: FakeFetcher([:]), compiler: FakeCompiler(),
+        sdkFetchers: ["fake": FakeSDKFetcher()], freeSpace: { _ in nil }),
+      registry: [entry], defaultIDs: [:], defaultsPrefix: "test.model",
+      defaults: UserDefaults(suiteName: "AudioModelsTests-\(UUID().uuidString)")!)
+  }
+
+  private func revision(_ hex: Character) throws -> URL {
+    let url = locations.folder(for: entry.id)
+      .appending(path: "\(String(repeating: hex, count: 40)).fake", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+  }
+
+  /// An SDK revision folder is named and claimed like any other: once the pinned one is
+  /// installed, the launch sweep drops an older one no app claims and keeps the one Pupitre
+  /// still runs.
+  @Test @MainActor func theLaunchSweepDropsAnOlderSDKRevisionNoAppClaims() throws {
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let unclaimed = try revision("b")
+    let theirs = try revision("c")
+    let store = try sharedStore(pupitreClaims: [theirs.lastPathComponent])
+    #expect(store.state(of: entry) == .ready(target))
+    #expect(!exists(unclaimed))
+    #expect(exists(theirs))
+    #expect(exists(target))
+  }
+
+  /// Before the update the older revision is in use, so this app's own claim keeps it at
+  /// launch; once the pinned one is installed, the prune drops it, and Pupitre's stays.
+  @Test @MainActor func anInstallPrunesTheOlderSDKRevisionNoAppClaims() async throws {
+    let older = try revision("b")
+    let theirs = try revision("c")
+    let store = try sharedStore(pupitreClaims: [theirs.lastPathComponent])
+    #expect(exists(older), "in use until the update")
+    await store.install(entry).value
+    #expect(store.state(of: entry) == .ready(target))
+    #expect(!exists(older))
+    #expect(exists(theirs))
+  }
+
   @Test @MainActor func anOlderSDKRevisionShowsOutdated() throws {
     let older = locations.folder(for: entry.id)
       .appending(path: "\(String(repeating: "b", count: 40)).fake", directoryHint: .isDirectory)
