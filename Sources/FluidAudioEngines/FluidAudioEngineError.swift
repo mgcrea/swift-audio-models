@@ -29,7 +29,7 @@ extension EngineDescriptor {
 
 extension FluidAudioFolder {
   /// Throws unless `entry` is complete in `folder`, so a loader never finds anything to
-  /// download.
+  /// download. Builds no fetcher, so it writes nothing FluidAudio reads while it loads.
   static func requireInstalled(_ entry: ModelEntry, in folder: URL) throws {
     guard isInstalled(entry, in: folder) else {
       throw FluidAudioEngineError.notInstalled(entry.displayName)

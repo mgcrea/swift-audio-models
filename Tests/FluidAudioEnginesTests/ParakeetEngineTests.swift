@@ -92,16 +92,22 @@ struct ParakeetEngineTests {
   /// was.
   @Test func parakeetWithoutItsFilesThrows() async throws {
     let engine = try ParakeetEngine(entry: .parakeetV3, folder: temp.url)
-    await #expect(throws: (any Error).self) { try await engine.prepare() }
+    await #expect(throws: FluidAudioEngineError.notInstalled("Parakeet TDT v3")) {
+      try await engine.prepare()
+    }
     #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).isEmpty)
   }
 
   /// The same for both diarizers, whose loaders would otherwise download what is missing.
   @Test func diarizersWithoutTheirFilesThrow() async throws {
     let pyannote = try FluidDiarizerEngine(entry: .pyannoteDiarizer, folder: temp.url)
-    await #expect(throws: (any Error).self) { try await pyannote.prepare() }
+    await #expect(throws: FluidAudioEngineError.notInstalled("pyannote Community-1")) {
+      try await pyannote.prepare()
+    }
     let nemotron = try NemotronDiarizerEngine(entry: .nemotron3Diarizer, folder: temp.url)
-    await #expect(throws: (any Error).self) { try await nemotron.prepare() }
+    await #expect(throws: FluidAudioEngineError.notInstalled("Nemotron 3 Diarization")) {
+      try await nemotron.prepare()
+    }
     #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).isEmpty)
   }
 

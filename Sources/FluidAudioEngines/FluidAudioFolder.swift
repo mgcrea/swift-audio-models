@@ -34,7 +34,7 @@ public enum FluidAudioFolder {
 
   public static func isInstalled(_ entry: ModelEntry, in folder: URL) -> Bool {
     guard let source = entry.sdk, FluidAudioModel.of(entry) != nil else { return false }
-    return FluidAudioFetcher().isComplete(source, at: folder)
+    return FluidAudioFetcher.isComplete(source, at: folder)
   }
 
   /// Bytes the model's folder holds, or nil when there is none. Both v3 precisions share one

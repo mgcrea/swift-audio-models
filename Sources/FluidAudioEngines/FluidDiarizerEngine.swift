@@ -54,6 +54,13 @@ public actor FluidDiarizerEngine: DiarizationEngine {
     self.folder = folder
   }
 
+  /// Loads the models from `folder`, after checking every file and the revision marker are
+  /// there, which rules out a download of anything missing.
+  ///
+  /// It does not rule out every download. A folder whose files are all present but fail to
+  /// load in Core ML (truncated, or corrupted on disk) is purged and downloaded again by
+  /// FluidAudio's hub loader, its corrupted-cache path: the one way this engine can reach the
+  /// network.
   public func prepare() async throws {
     _ = try await prepared()
   }

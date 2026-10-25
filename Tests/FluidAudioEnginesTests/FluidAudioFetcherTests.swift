@@ -36,6 +36,16 @@ struct FluidAudioFetcherTests {
     #expect(FluidAudioModel.entries.count == 6)
   }
 
+  /// An engine loads pyannote without making a fetcher, so with no override set when no
+  /// install ran in the process. FluidAudio's loader then checks the folder's marker against
+  /// its own default revision for the repository, which must be the commit the entry pins, or
+  /// it would delete the installed folder and download it again.
+  @Test func pyannotesPinIsFluidAudiosOwnRevision() throws {
+    let pin = try #require(ModelEntry.pyannoteDiarizer.sdk?.pins.first)
+    #expect(pin.repo == Repo.diarizer.remotePath)
+    #expect(pin.revision == Repo.diarizer.revision)
+  }
+
   /// The diarizer's loader reads the four compiled models and the PLDA parameters, and,
   /// as its repository is pinned, deletes and downloads again a folder whose revision marker
   /// names another commit. Either would happen inside the first transcription.

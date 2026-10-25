@@ -17,9 +17,14 @@ public struct FluidAudioFetcher: SDKFetcher {
   /// Pins every FluidAudio repository to its entry's commit, for the whole process: FluidAudio
   /// downloads from `main` otherwise, where the files can change under a shipped app. Overrides
   /// the app set for other repositories are kept.
+  ///
+  /// Writes only a pin that is not there yet. FluidAudio reads the overrides without a lock on
+  /// every hub load, so a write while another model loads is a data race; once the first
+  /// fetcher has pinned them, making another writes nothing.
   public init() {
     Self.pinning.withLock {
-      for pin in FluidAudioModel.entries.flatMap({ $0.sdk?.pins ?? [] }) {
+      for pin in FluidAudioModel.entries.flatMap({ $0.sdk?.pins ?? [] })
+      where ModelRegistry.revisionOverrides[pin.repo] != pin.revision {
         ModelRegistry.revisionOverrides[pin.repo] = pin.revision
       }
     }
@@ -59,6 +64,12 @@ public struct FluidAudioFetcher: SDKFetcher {
   /// again, markers included, since a loader that finds a marker wrong deletes the folder and
   /// downloads it again inside the first transcription, with no progress shown.
   public func isComplete(_ source: SDKSource, at folder: URL) -> Bool {
+    Self.isComplete(source, at: folder)
+  }
+
+  /// The same, without a fetcher: making one writes FluidAudio's overrides, which an engine
+  /// checking its folder must not do while another engine loads.
+  static func isComplete(_ source: SDKSource, at folder: URL) -> Bool {
     guard let model = FluidAudioModel.of(source) else { return false }
     let directory = folder.appending(path: model.folderName, directoryHint: .isDirectory)
     switch model {
