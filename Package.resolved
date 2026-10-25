@@ -1,5 +1,5 @@
 {
-  "originHash" : "6ce56a055cf29b16004b549e51a6dfb04c1713806cd85e3ce1fc2a6f4ee32597",
+  "originHash" : "982b9dcae2a4c4b3cb9cd505fb29211df0e40c97aa12ebec9f51c32816a7e19f",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -34,6 +34,15 @@
       "location" : "https://github.com/apple/swift-numerics",
       "state" : {
         "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
+        "version" : "1.1.1"
+      }
+    },
+    {
+      "identity" : "whisperkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/argmaxinc/WhisperKit.git",
+      "state" : {
+        "revision" : "1bbc57cb7fe6410248a685b1c5a3c6d56adc2ed4",
         "version" : "1.1.1"
       }
     }
