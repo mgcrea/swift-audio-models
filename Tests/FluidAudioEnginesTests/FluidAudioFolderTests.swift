@@ -68,4 +68,49 @@ struct FluidAudioFolderTests {
     try write(500, to: "sortformer/c.bin")
     #expect(FluidAudioFolder.installedBytes(.pyannoteDiarizer, in: temp.url) == 123)
   }
+
+  /// A fetcher that writes nothing, so a folder it fills is never complete unless told so.
+  private struct FakeFetcher: SDKFetcher {
+    var complete = false
+    var steps: [Double] = []
+    func fetch(
+      _ source: SDKSource, into folder: URL,
+      progress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws {
+      for step in steps { progress(Int64(step * Double(source.bytes)), source.bytes) }
+      progress(source.bytes, source.bytes)
+    }
+    func isComplete(_ source: SDKSource, at folder: URL) -> Bool { complete }
+  }
+
+  /// The managed installer names the model by its display name; so must this.
+  @Test func anIncompleteFolderIsNamedByDisplayName() async {
+    await #expect(throws: ModelInstallError.incomplete("Parakeet TDT v3")) {
+      try await FluidAudioFolder.install(
+        .parakeetV3, into: temp.url, fetcher: FakeFetcher()
+      ) { _ in }
+    }
+  }
+
+  @Test func installReportsTheFetchersBytesAsDownloading() async throws {
+    let entry = ModelEntry.parakeetV3
+    let bytes = try #require(entry.sdk).bytes
+    let seen = Seen()
+    try await FluidAudioFolder.install(
+      entry, into: temp.url, fetcher: FakeFetcher(complete: true, steps: [0.5])
+    ) { seen.append($0) }
+    #expect(
+      seen.all == [
+        .downloading(received: bytes / 2, total: bytes),
+        .downloading(received: bytes, total: bytes),
+      ])
+  }
+}
+
+/// Collects progress from any thread.
+private final class Seen: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [InstallProgress] = []
+  func append(_ item: InstallProgress) { lock.withLock { items.append(item) } }
+  var all: [InstallProgress] { lock.withLock { items } }
 }

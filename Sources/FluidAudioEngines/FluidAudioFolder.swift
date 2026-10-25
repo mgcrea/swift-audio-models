@@ -12,15 +12,23 @@ public enum FluidAudioFolder {
     _ entry: ModelEntry, into folder: URL,
     progress: @escaping @Sendable (InstallProgress) -> Void
   ) async throws {
+    try await install(entry, into: folder, fetcher: FluidAudioFetcher(), progress: progress)
+  }
+
+  /// The same, with the fetcher given: a test's stand-in for the network. The error names the
+  /// model as the managed installer's does, so a user reads one name for it everywhere.
+  static func install(
+    _ entry: ModelEntry, into folder: URL, fetcher: any SDKFetcher,
+    progress: @escaping @Sendable (InstallProgress) -> Void
+  ) async throws {
     guard let source = entry.sdk, FluidAudioModel.of(entry) != nil else {
       throw ModelInstallError.notDownloadable(entry.id)
     }
-    let fetcher = FluidAudioFetcher()
     try await fetcher.fetch(source, into: folder) { received, total in
       progress(.downloading(received: received, total: total))
     }
     guard fetcher.isComplete(source, at: folder) else {
-      throw ModelInstallError.incomplete(entry.id)
+      throw ModelInstallError.incomplete(entry.displayName)
     }
   }
 
