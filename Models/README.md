@@ -5,7 +5,8 @@ One folder per model converted for these apps and published on Hugging Face as
 2026-09-26 for Pupitre, kept under that name because shipped builds pin commits in it).
 Third-party models that already exist in a usable form are not re-hosted: the entry points at
 their own repo, pinned to a commit, and a folder here says where it came from and how it was
-checked (`basic-pitch`, `qwen3-tts`).
+checked (`basic-pitch`, `qwen3-tts`). Models an SDK downloads itself (FluidAudio's and WhisperKit's) have no
+folder here: their entries pin the SDK's own repositories (step 5 below).
 
 | Folder | Entry | Pinned commit |
 |---|---|---|
@@ -39,3 +40,16 @@ The FP32 Core ML conversion it replaced on 2026-09-27 stays in Pupitre's docs/mo
    MLX weights folder, with `format: .mlx`) in the entry (`Sources/<Product>/<Model>Entry.swift`)
    with its size and SHA-256, and add an entry test pinning the commit and total size, as
    `DemucsEntryTests` does.
+5. **An SDK-fetched model** (`SDKSource`: Parakeet, the diarizers, Whisper) is not uploaded; its
+   entry pins the repositories the SDK reads. For each repository,
+   `GET https://huggingface.co/api/models/<repo>/revision/main` gives the commit, then
+   `GET https://huggingface.co/api/models/<repo>/tree/<commit>?recursive=1&expand=1` gives
+   each file's `size` and `lfs.oid` (the SHA-256). FluidAudio fetches the model's `.mlmodelc`
+   folders, its vocabulary file and every root `*.json` and `*.txt`, and `bytes` sums exactly
+   those. `weights` pins every file of 10 MB or more by size and SHA-256 at its path in the
+   installed folder; the SDK checks the smaller ones. Whisper also pins its tokenizer
+   repository (`openai/whisper-large-v3`: `tokenizer.json`, `tokenizer_config.json`,
+   `config.json`), listed after the model's own repository, which names the installed folder.
+   Pins are full 40-hex commits, never `main`. A new SDK release can change its folder names,
+   markers and loaders, so read the new release's sources before bumping the exact pin in
+   `Package.swift`, and run the live suite.

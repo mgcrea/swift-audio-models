@@ -9,7 +9,10 @@ Cadence. Private.
 | `StemSeparation` | HTDemucs (Meta, MIT) on MLX, a network written in Swift: a song into drums, bass, other, vocals, guitar and piano. `ModelEntry.demucs6Stem` pins its weights. Depends on mlx-swift, pinned exactly. |
 | `NoteTranscription` | Spotify's Basic Pitch (Apache 2.0): audio to notes. Its Core ML model (272 KB) ships inside the package and compiles on first use; its post-processing is basic-pitch's in Swift, checked against Python. `ModelEntry.basicPitch` lists it, built in. Apple frameworks only. |
 | `SpeechSynthesis` | Qwen3-TTS 0.6B Base (Alibaba, Apache 2.0) on MLX: text to speech in the voice of a short reference clip and its transcript (`SpeechSynthesizer`, an actor), 24 kHz `MonoAudio` out, written as 16-bit WAV. `ModelEntry.qwen3TTS06BBase8bit` pins mlx-community's 8-bit checkpoint (2 GB). Vendored from mlx-audio-swift (MIT, `NOTICE.txt`) and corrected against Python mlx-audio. Depends on mlx-swift. |
-| `SpeechTranscription` | Speech to text behind one protocol (`TranscriptionEngine`), with Apple's on-device recognition (`AppleSpeechEngine`) as its engine: words and segments with times, in the language asked for. Nothing downloads but each language's assets, which macOS installs on first use and shares between apps. Copied from Cadence's CadenceEngines; Apple frameworks only. |
+| `SpeechTranscription` | Speech to text and who spoke, behind two protocols (`TranscriptionEngine`, `DiarizationEngine`): the requests, words and segments with times, language codes and speaker turns. Foundation only, so an app can talk about transcription without linking an engine. |
+| `AppleSpeech` | Apple's on-device recognition as an engine (`AppleSpeechEngine`): words and segments with times, in the language asked for. Nothing downloads but each language's assets, which macOS installs on first use and shares between apps. Apple frameworks only, no `AudioModels`: there is no model file to pin. |
+| `FluidAudioEngines` | FluidAudio's models as entries (Parakeet TDT v3, its compact build, Parakeet Ultra and v2 for transcription; pyannote Community-1 and Nemotron 3 for diarization), `FluidAudioFetcher` to have FluidAudio download them at their pinned commits, and the engines that run them from an installed folder (`ParakeetEngine`, `FluidDiarizerEngine`, `NemotronDiarizerEngine`). Depends on FluidAudio, pinned exactly. |
+| `WhisperKitEngines` | OpenAI's Whisper large-v3-turbo in Argmax's Core ML conversion: `ModelEntry.whisperLargeV3Turbo` pins its repository and its tokenizer's, `WhisperKitFetcher` downloads both, and `WhisperKitEngine` runs it from an installed folder. 100 languages, detected automatically. Depends on WhisperKit, pinned exactly. |
 
 Each app keeps its own registry (which entries its Settings list, which is the default per
 step) and its own defaults prefix. The models folder is shared: Pochette and Pupitre use
@@ -21,9 +24,22 @@ claim names is ever deleted. `store.refresh()` picks up what the other app chang
 still there for an app with a folder of its own. A model id and an app's folder name never
 change: either change orphans installed models.
 
-The design is Pochette's `docs/superpowers/specs/2026-10-09-audio-models-design.md`. Whisper
-and Parakeet, Cadence's other engines, join `SpeechTranscription` when an app needs them from
-here: Pochette's `docs/superpowers/specs/2026-10-11-speech-transcription-design.md`.
+Parakeet, the diarizers and Whisper are downloaded by their SDKs. Their entries carry an
+`SDKSource`: the repositories to read, each pinned to a commit, and the weights checked by
+size and SHA-256 once the SDK is done. The app registers a fetcher per SDK
+(`ModelInstaller(sdkFetchers:)`), so `AudioModels` never imports one, and the installed folder
+is staged, claimed and swept like any other. The engines load only from an installed folder
+and never download. `FluidAudioFolder` installs an entry straight into a user's own folder in
+FluidAudio's layout, for tools that read it there, with no claims and no sweep.
+`FluidAudioFetcher` pins FluidAudio's revisions for the whole process, so an app builds its
+installer before any engine prepares. Parakeet fills `detectedLanguage` from its transcript
+when the request names no language (`NLLanguageRecognizer`, at least 20 words, 0.5
+confidence).
+
+The design is Pochette's `docs/superpowers/specs/2026-10-09-audio-models-design.md`. The speech
+engines, Apple's, Parakeet, Whisper and the diarizers, came from Cadence in 0.6.0: Pochette's
+`docs/superpowers/specs/2026-10-11-speech-transcription-design.md` and
+`docs/superpowers/specs/2026-10-13-speech-engines-design.md`.
 Sharing the folder: Pochette's
 `docs/superpowers/specs/2026-10-12-shared-models-group-design.md`.
 
@@ -53,8 +69,17 @@ a fixed sentence. Pull its fixtures first:
     git lfs pull --include="Tests/SpeechSynthesisTests/Fixtures/live/*" --exclude=""
     AUDIO_MODELS_LIVE=1 swift test --filter LiveSpeechSynthesisTests
 
-SpeechTranscription's offline tests need no speech assets. Its live tests run the real engine
-on speech `say` makes: `AUDIO_MODELS_LIVE=1 swift test --filter LiveSpeechTests`.
+SpeechTranscription's and AppleSpeech's offline tests need no speech assets. AppleSpeech's live
+tests run the real engine on speech `say` makes:
+`AUDIO_MODELS_LIVE=1 swift test --filter LiveSpeechTests`.
+
+FluidAudioEngines' and WhisperKitEngines' offline tests use stand-ins for the network and no
+model. Their live suites install the real models through the fetchers and run the engines on
+speech `say` makes (`LiveFluidAudioTests`, `LiveWhisperKitTests`). With `AUDIO_MODELS_LIVE=1`
+every speech model comes to about 2.8 GB, installed under
+`~/Library/Caches/AudioModelsLiveTest`:
+
+    AUDIO_MODELS_LIVE=1 swift test --filter "LiveFluidAudioTests|LiveWhisperKitTests"
 
 `Scripts/` regenerates the fixtures; `Models/` holds each published model's conversion and
 how to add one.
