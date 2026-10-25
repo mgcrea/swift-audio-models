@@ -41,7 +41,10 @@ public struct FluidAudioFetcher: SDKFetcher {
       throw ModelInstallError.notDownloadable(source.pins[0].repo)
     }
     let meter = ProgressMeter(total: source.bytes, report: progress)
-    let handler: ProgressHandler = { meter.report($0.fractionCompleted) }
+    let weight = model.downloadPhaseWeight
+    let handler: ProgressHandler = { report in
+      if let fraction = Self.downloadFraction(report, weight: weight) { meter.report(fraction) }
+    }
     switch model {
     case .asr(let version, let precision):
       // The ASR loader takes the model's own folder, which must carry FluidAudio's name: it
@@ -58,6 +61,18 @@ public struct FluidAudioFetcher: SDKFetcher {
     }
     try Task.checkCancellation()
     meter.finish()
+  }
+
+  /// How much of the download a FluidAudio report says is done, or nil for a report about
+  /// anything else. FluidAudio's fraction is of its whole operation, compiling included, and
+  /// its download phase takes `weight` of it: half for a repository load, where compiling the
+  /// models takes the other half, all of it for Nemotron's subdirectory download. Read raw, a
+  /// repository's download would end at half the bar, then fill the rest compiling models
+  /// whose bytes are already on disk. Compiling reports nothing here; `finish()` closes the
+  /// bar once the loader returns.
+  static func downloadFraction(_ report: DownloadProgress, weight: Double) -> Double? {
+    guard case .downloading = report.phase, weight > 0 else { return nil }
+    return min(report.fractionCompleted / weight, 1)
   }
 
   /// Cadence's `isInstalled`, at `folder`: what each loader needs to run without downloading

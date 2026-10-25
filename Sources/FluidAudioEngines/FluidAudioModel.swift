@@ -37,6 +37,19 @@ enum FluidAudioModel: Sendable {
     entries.first { $0.sdk == source }.flatMap(of)
   }
 
+  /// The share of FluidAudio's progress fraction its loader spends downloading, as each
+  /// loader declares it to FluidAudio's `ProgressReporter`. The ASR and pyannote loaders go
+  /// through `ModelHub.loadModels`, a repository load: downloading is the first half, compiling
+  /// the second. Nemotron's goes through `ModelHub.download(_:subdirectory:to:)`, which compiles
+  /// nothing. The first `loadModels` call downloads the repository's whole required set, so the
+  /// later calls of the same install find it on disk and report their download phase done.
+  var downloadPhaseWeight: Double {
+    switch self {
+    case .asr, .pyannote: 0.5
+    case .nemotron: 1.0
+    }
+  }
+
   /// The folder FluidAudio writes the model into, inside the models root. Asked of the SDK
   /// rather than derived from the repository, whose `-coreml` suffix the folder drops: a
   /// derived name would be a folder FluidAudio never writes, and its loaders and CLI would

@@ -121,6 +121,57 @@ struct FluidAudioFetcherTests {
     #expect(reports.all.map(\.0) == [0, 250, 500, 500, 750, 1000, 1000, 1000])
     #expect(reports.all.allSatisfy { $0.1 == 1000 })
   }
+
+  /// A repository load spends FluidAudio's first half downloading and its second compiling.
+  /// Read raw, the bar would stop at half the bytes and fill the rest while nothing downloads.
+  @Test func onlyTheDownloadPhaseCountsAndFillsTheWholeBar() {
+    func at(_ fraction: Double, _ phase: DownloadPhase) -> Double? {
+      FluidAudioFetcher.downloadFraction(
+        DownloadProgress(fractionCompleted: fraction, phase: phase), weight: 0.5)
+    }
+    #expect(at(0, .listing) == nil)
+    #expect(at(0.25, .downloading(completedFiles: 1, totalFiles: 4)) == 0.5)
+    #expect(at(0.5, .downloading(completedFiles: 4, totalFiles: 4)) == 1)
+    #expect(at(0.75, .compiling(modelName: "Encoder.mlmodelc")) == nil)
+    #expect(at(1, .compiling(modelName: "")) == nil)
+    // The cached fast path of a later call in the same install: the download phase is done.
+    #expect(at(0.5, .downloading(completedFiles: 0, totalFiles: 0)) == 1)
+    // Nemotron's subdirectory download has no compile phase: its fraction is the download's.
+    let nemotron = DownloadProgress(
+      fractionCompleted: 0.4, phase: .downloading(completedFiles: 1, totalFiles: 3))
+    #expect(FluidAudioFetcher.downloadFraction(nemotron, weight: 1) == 0.4)
+  }
+
+  /// Each loader's weight is the one it hands FluidAudio's `ProgressReporter`: a repository
+  /// load (`ModelHub.loadModels`) for Parakeet and pyannote, a subdirectory download for
+  /// Nemotron.
+  @Test func eachModelsDownloadPhaseWeightIsItsLoaders() throws {
+    for entry in FluidAudioModel.entries {
+      let model = try #require(FluidAudioModel.of(entry))
+      let expected = entry.id == ModelEntry.nemotron3Diarizer.id ? 1.0 : 0.5
+      #expect(model.downloadPhaseWeight == expected, "\(entry.id)")
+    }
+  }
+
+  /// One Parakeet install as FluidAudio reports it: the first of its four `loadModels` calls
+  /// downloads every model and compiles one, the other three find the files and compile.
+  @Test func aParakeetInstallsReportsReachTheWholeDownloadOnce() {
+    let reports = Reports()
+    let meter = ProgressMeter(total: 1000) { reports.append($0, $1) }
+    let sequence: [(Double, DownloadPhase)] = [
+      (0, .listing), (0.1, .downloading(completedFiles: 1, totalFiles: 8)),
+      (0.5, .downloading(completedFiles: 8, totalFiles: 8)), (0.5, .compiling(modelName: "a")),
+      (1, .compiling(modelName: "")), (0.5, .downloading(completedFiles: 0, totalFiles: 0)),
+      (0.5, .compiling(modelName: "b")), (1, .compiling(modelName: "")),
+    ]
+    for (fraction, phase) in sequence {
+      let report = DownloadProgress(fractionCompleted: fraction, phase: phase)
+      if let share = FluidAudioFetcher.downloadFraction(report, weight: 0.5) {
+        meter.report(share)
+      }
+    }
+    #expect(reports.all.map(\.0) == [200, 1000, 1000])
+  }
 }
 
 /// A scratch folder per test, removed when the test's value goes away. `@unchecked Sendable`:
