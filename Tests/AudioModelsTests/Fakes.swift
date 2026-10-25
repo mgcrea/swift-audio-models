@@ -93,6 +93,11 @@ final class FakeSDKFetcher: SDKFetcher, @unchecked Sendable {
     case writesAWrongWeight
     /// Leaves out the unpinned config, which only `isComplete` notices.
     case leavesAFileOut
+    /// Writes every file, then cancels the task it runs in before returning.
+    case cancelsAfterWriting
+    /// Writes every file, then cancels its task from `isComplete`: a cancel that arrives while
+    /// the weights are checked, after the last check that follows the fetch.
+    case cancelsWhileChecking
   }
   static let config = "m/config.json"
 
@@ -123,10 +128,12 @@ final class FakeSDKFetcher: SDKFetcher, @unchecked Sendable {
       try write(Data("{}".utf8), to: folder.appending(path: Self.config))
     }
     progress(source.bytes, source.bytes)
+    if behaviour == .cancelsAfterWriting { withUnsafeCurrentTask { $0?.cancel() } }
   }
 
   func isComplete(_ source: SDKSource, at folder: URL) -> Bool {
-    FileManager.default.fileExists(
+    if behaviour == .cancelsWhileChecking { withUnsafeCurrentTask { $0?.cancel() } }
+    return FileManager.default.fileExists(
       atPath: folder.appending(path: Self.config).path(percentEncoded: false))
   }
 

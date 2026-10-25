@@ -96,6 +96,29 @@ struct SDKInstallTests {
     #expect(!exists(target))
   }
 
+  /// The cancel lands once the fetch has returned: nothing installs.
+  @Test func aCancelAfterTheFetchInstallsNothing() async {
+    // A task of its own, so the cancel stops the install and not the test.
+    let installer = installer(FakeSDKFetcher(.cancelsAfterWriting))
+    let entry = entry
+    let task = Task { try await installer.install(entry) { _ in } }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(!exists(target))
+    #expect(locations.stagingFolders(for: entry.id).isEmpty)
+  }
+
+  /// Hashing hundreds of megabytes of weights takes a while, and checks for no cancel: one
+  /// that lands meanwhile must still install nothing.
+  @Test func aCancelWhileTheWeightsAreCheckedInstallsNothing() async {
+    // A task of its own, so the cancel stops the install and not the test.
+    let installer = installer(FakeSDKFetcher(.cancelsWhileChecking))
+    let entry = entry
+    let task = Task { try await installer.install(entry) { _ in } }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(!exists(target))
+    #expect(locations.stagingFolders(for: entry.id).isEmpty)
+  }
+
   @Test func progressIsReportedInBytes() async throws {
     let updates = Updates()
     _ = try await installer().install(entry) { updates.append($0) }

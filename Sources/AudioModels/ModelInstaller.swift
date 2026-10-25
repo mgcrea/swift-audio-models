@@ -203,6 +203,9 @@ public struct ModelInstaller: Sendable {
       guard sdkFetcher.isComplete(source, at: staging) else {
         throw ModelInstallError.incomplete(entry.displayName)
       }
+      // Hashing the weights checks for no cancel, and can take a while: one that came in
+      // meanwhile must not install.
+      try Task.checkCancellation()
       try place(staging, at: target, for: entry.id)
       try? files.removeItem(at: staging)
       return target
