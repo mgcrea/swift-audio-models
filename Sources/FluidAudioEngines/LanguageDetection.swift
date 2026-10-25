@@ -12,13 +12,15 @@ enum LanguageDetection {
   /// Fewer words than this are too few to tell closely related languages apart.
   static let minimumWords = 20
 
-  /// The hint when there is one; else `language(of:among:)` over `expected`, or over
-  /// `LanguageCode.parakeetV3` when `expected` is empty.
-  static func resolved(hint: LanguageCode?, text: String, expected: Set<LanguageCode>)
-    -> LanguageCode?
-  {
+  /// The hint when there is one; else `language(of:among:)` over `expected`, or, when
+  /// `expected` is empty, over `supported`: the languages the model itself transcribes, so
+  /// English-only v2 never reports a language it cannot write.
+  static func resolved(
+    hint: LanguageCode?, text: String, expected: Set<LanguageCode>,
+    supported: Set<LanguageCode>
+  ) -> LanguageCode? {
     if let hint { return hint }
-    return language(of: text, among: expected.isEmpty ? LanguageCode.parakeetV3 : expected)
+    return language(of: text, among: expected.isEmpty ? supported : expected)
   }
 
   /// NLLanguageRecognizer constrained to `among`; nil under `minimumWords` words.

@@ -1,3 +1,4 @@
+import AudioModels
 import Foundation
 import SpeechTranscription
 import Testing
@@ -40,10 +41,43 @@ struct LanguageDetectionTests {
   /// The caller said which language it is: that is what was transcribed, so that is what is
   /// reported, whatever the text looks like.
   @Test func theHintWins() {
-    #expect(LanguageDetection.resolved(hint: "en", text: Self.french, expected: []) == "en")
+    #expect(
+      LanguageDetection.resolved(
+        hint: "en", text: Self.french, expected: [], supported: LanguageCode.parakeetV3) == "en")
   }
 
   @Test func noHintDetects() {
-    #expect(LanguageDetection.resolved(hint: nil, text: Self.french, expected: []) == "fr")
+    #expect(
+      LanguageDetection.resolved(
+        hint: nil, text: Self.french, expected: [], supported: LanguageCode.parakeetV3) == "fr")
+  }
+
+  /// With nothing expected, detection keeps to the model's own languages: English-only v2
+  /// writes French speech in English words, and never reports French.
+  @Test func withNothingExpectedDetectionKeepsToTheModelsLanguages() {
+    let v2 = ParakeetEngine.languages(of: .v2)
+    #expect(v2 == [.english])
+    #expect(
+      LanguageDetection.resolved(hint: nil, text: Self.french, expected: [], supported: v2)
+        == "en")
+    // What the caller expects still wins over the model's list.
+    #expect(
+      LanguageDetection.resolved(hint: nil, text: Self.french, expected: ["fr"], supported: v2)
+        == "fr")
+  }
+
+  /// Each entry's languages: English for v2, v3's 25 for the v3 family.
+  @Test func eachParakeetDetectsAmongItsOwnLanguages() {
+    let expected: [(ModelEntry, Set<LanguageCode>)] = [
+      (.parakeetV3, LanguageCode.parakeetV3), (.parakeetV3Int4, LanguageCode.parakeetV3),
+      (.parakeetUltra, LanguageCode.parakeetV3), (.parakeetV2, [.english]),
+    ]
+    for (entry, languages) in expected {
+      guard case .asr(let version, _) = FluidAudioModel.of(entry) else {
+        Issue.record("\(entry.id) is not a Parakeet")
+        continue
+      }
+      #expect(ParakeetEngine.languages(of: version) == languages, "\(entry.id)")
+    }
   }
 }

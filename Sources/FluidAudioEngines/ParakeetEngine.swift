@@ -16,6 +16,7 @@ public actor ParakeetEngine: TranscriptionEngine {
   private let model: FluidAudioModel
   private let version: AsrModelVersion
   private let precision: ParakeetEncoderPrecision
+  private let languages: Set<LanguageCode>
   private let folder: URL
   private let manager: AsrManager
   private var loaded = false
@@ -30,6 +31,7 @@ public actor ParakeetEngine: TranscriptionEngine {
     self.model = model
     self.version = version
     self.precision = precision
+    self.languages = Self.languages(of: version)
     self.folder = folder
 
     // `melChunkContext` prepends one encoder frame of mel context to every non-first chunk.
@@ -44,6 +46,13 @@ public actor ParakeetEngine: TranscriptionEngine {
     // Measured on 337 minutes of stitched LibriSpeech, the context on raises v3's long-form
     // WER from 2.89 % to 3.24 %, so it is no help on English either.
     self.manager = AsrManager(config: Self.config(for: version))
+  }
+
+  /// The languages a version transcribes, which detection keeps to when the caller expects
+  /// none. v2 is English only; the package's other three Parakeets are the v3 family, trained
+  /// on v3's 25 languages.
+  static func languages(of version: AsrModelVersion) -> Set<LanguageCode> {
+    version == .v2 ? [.english] : LanguageCode.parakeetV3
   }
 
   /// The decoder configuration for one model version. Separate so the v3-family rule above
@@ -116,7 +125,8 @@ public actor ParakeetEngine: TranscriptionEngine {
       audioDuration: Self.duration(of: request.audio, result: result, words: words),
       processingTime: result.processingTime,
       detectedLanguage: LanguageDetection.resolved(
-        hint: request.languageHint, text: result.text, expected: request.expectedLanguages),
+        hint: request.languageHint, text: result.text, expected: request.expectedLanguages,
+        supported: languages),
       descriptor: descriptor
     )
   }
