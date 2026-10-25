@@ -32,9 +32,11 @@ import PackageDescription
 // and no AudioModels: there is no model file to pin.
 //
 // `FluidAudioEngines` is FluidAudio's models as entries (Parakeet for transcription, pyannote
-// and Nemotron for diarization), each pinned to a commit, and the `SDKFetcher` that has
-// FluidAudio download them. The only target that imports FluidAudio, which is pinned exactly:
-// its folder names, markers and loaders are what the entries and the fetcher rely on.
+// and Nemotron for diarization), each pinned to a commit, the `SDKFetcher` that has FluidAudio
+// download them, and the `SpeechTranscription` engines that run them from an installed folder
+// and never download (copied from Cadence's CadenceEngines at 3edbb15). The only target that
+// imports FluidAudio, which is pinned exactly: its folder names, markers and loaders are what
+// the entries, the fetcher and the engines rely on.
 //
 // SwiftPM resolves every dependency of a package, so an app that links only AudioModels
 // still fetches mlx-swift and FluidAudio once. Nothing it does not link is built into it.
@@ -78,7 +80,9 @@ let package = Package(
       resources: [.copy("Resources/NOTICE.txt")]),
     .target(
       name: "FluidAudioEngines",
-      dependencies: ["AudioModels", .product(name: "FluidAudio", package: "FluidAudio")]),
+      dependencies: [
+        "AudioModels", "SpeechTranscription", .product(name: "FluidAudio", package: "FluidAudio"),
+      ]),
     .testTarget(name: "AudioModelsTests", dependencies: ["AudioModels"]),
     .testTarget(
       name: "StemSeparationTests", dependencies: ["AudioModels", "StemSeparation"],
@@ -95,7 +99,7 @@ let package = Package(
     .testTarget(
       name: "FluidAudioEnginesTests",
       dependencies: [
-        "AudioModels", "FluidAudioEngines", "StemSeparation",
+        "AudioModels", "FluidAudioEngines", "SpeechTranscription", "StemSeparation",
         .product(name: "FluidAudio", package: "FluidAudio"),
       ]),
   ]
