@@ -5,8 +5,8 @@ One folder per model converted for these apps and published on Hugging Face as
 2026-09-26 for Pupitre, kept under that name because shipped builds pin commits in it).
 Third-party models that already exist in a usable form are not re-hosted: the entry points at
 their own repo, pinned to a commit, and a folder here says where it came from and how it was
-checked (`basic-pitch`, `qwen3-tts`). Models an SDK downloads itself (FluidAudio's and WhisperKit's) have no
-folder here: their entries pin the SDK's own repositories (step 5 below).
+checked (`basic-pitch`, `qwen3-tts`). Models an SDK downloads itself (FluidAudio's and
+WhisperKit's) have no folder here: their entries pin the SDK's own repositories (step 5 below).
 
 | Folder | Entry | Pinned commit |
 |---|---|---|
@@ -53,3 +53,12 @@ The FP32 Core ML conversion it replaced on 2026-09-27 stays in Pupitre's docs/mo
    Pins are full 40-hex commits, never `main`. A new SDK release can change its folder names,
    markers and loaders, so read the new release's sources before bumping the exact pin in
    `Package.swift`, and run the live suite.
+
+   The installed folder is named by the first pin's commit and the entry's `folderExtension`
+   alone, nothing of the SDK's release. So when a bump changes what the SDK expects to find
+   locally (a new marker, a new required file, a folder moved) and the repository has no new
+   commit, change the entry's `folderExtension` in that same release (`fluid` to `fluid2`):
+   an install left by the previous release would otherwise still show ready, and then fail
+   to load, or be deleted and downloaded again by the SDK inside a transcription. Before any
+   SDK bump, also run the live suite against an install the previous release left, not only
+   a fresh one.
