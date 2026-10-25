@@ -33,6 +33,28 @@ public struct LanguageCode: Sendable, Hashable, Codable, Comparable, CustomStrin
   }
 
   public static let english = LanguageCode("en")
+
+  /// The 25 languages Parakeet TDT v3 was trained on.
+  public static let parakeetV3: Set<LanguageCode> = [
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it",
+    "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+  ]
+
+  /// The 100 languages Whisper large-v3 was trained on: v2's 99 plus Cantonese.
+  ///
+  /// Transcribed from `Constants.languages` in WhisperKit, which maps 112 English names onto
+  /// these 100 codes ("burmese" and "myanmar" both mean "my"). The codes are what the decoder
+  /// accepts, so the codes are what is stored.
+  public static let whisperLargeV3: Set<LanguageCode> = [
+    "af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs", "ca", "cs",
+    "cy", "da", "de", "el", "en", "es", "et", "eu", "fa", "fi", "fo", "fr", "gl", "gu",
+    "ha", "haw", "he", "hi", "hr", "ht", "hu", "hy", "id", "is", "it", "ja", "jw", "ka",
+    "kk", "km", "kn", "ko", "la", "lb", "ln", "lo", "lt", "lv", "mg", "mi", "mk", "ml",
+    "mn", "mr", "ms", "mt", "my", "ne", "nl", "nn", "no", "oc", "pa", "pl", "ps", "pt",
+    "ro", "ru", "sa", "sd", "si", "sk", "sl", "sn", "so", "sq", "sr", "su", "sv", "sw",
+    "ta", "te", "tg", "th", "tk", "tl", "tr", "tt", "uk", "ur", "uz", "vi", "yi", "yo",
+    "yue", "zh",
+  ]
 }
 
 extension LanguageCode: ExpressibleByStringLiteral {
