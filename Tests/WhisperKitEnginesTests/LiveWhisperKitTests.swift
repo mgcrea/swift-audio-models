@@ -11,7 +11,8 @@ import Testing
 /// unless AUDIO_MODELS_LIVE=1: `AUDIO_MODELS_LIVE=1 swift test --filter LiveWhisperKitTests`.
 ///
 /// WhisperKit has no offline switch to turn on around the engine, so the test checks the
-/// installed folder instead: loading and transcribing leave it file for file as it was.
+/// installed folder instead: loading and transcribing leave it file for file as it was, each
+/// file's size and modification date included.
 @Suite(
   "Live WhisperKit",
   .enabled(if: ProcessInfo.processInfo.environment["AUDIO_MODELS_LIVE"] == "1"),
@@ -38,17 +39,24 @@ struct LiveWhisperKitTests {
     return try await installer.install(entry) { _ in }
   }
 
-  /// Every file under `folder`, relative, with its size.
-  static func listing(_ folder: URL) -> [String: Int] {
-    var files: [String: Int] = [:]
-    let walk = FileManager.default.enumerator(
-      at: folder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+  /// A file as the check sees it: a rewrite of the same bytes, as a download of a file
+  /// already there would be, changes its date though not its size.
+  struct Stamp: Equatable {
+    let size: Int
+    let modified: Date?
+  }
+
+  /// Every file under `folder`, relative, with its size and modification date.
+  static func listing(_ folder: URL) -> [String: Stamp] {
+    let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey, .contentModificationDateKey]
+    var files: [String: Stamp] = [:]
+    let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys)
     let root = folder.resolvingSymlinksInPath().path + "/"
     while let item = walk?.nextObject() as? URL {
-      let values = try? item.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+      let values = try? item.resourceValues(forKeys: Set(keys))
       guard values?.isRegularFile == true else { continue }
       let path = item.resolvingSymlinksInPath().path.replacingOccurrences(of: root, with: "")
-      files[path] = values?.fileSize ?? 0
+      files[path] = Stamp(size: values?.fileSize ?? 0, modified: values?.contentModificationDate)
     }
     return files
   }
