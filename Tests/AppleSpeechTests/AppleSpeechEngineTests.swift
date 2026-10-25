@@ -3,6 +3,7 @@ import Foundation
 import Speech
 import Testing
 
+@testable import AppleSpeech
 @testable import SpeechTranscription
 
 @Suite("Apple Speech, offline")

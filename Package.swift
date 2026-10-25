@@ -22,11 +22,14 @@ import PackageDescription
 // mlx-audio-swift (MIT) and corrected against Python mlx-audio, with the entry pinning its
 // checkpoint. mlx-swift only: no tokenizer or Hugging Face package.
 //
-// `SpeechTranscription` is speech to text behind one protocol, with Apple's on-device speech
-// recognition as its engine: nothing downloads but each language's assets, which macOS
-// installs on first use and shares with every app. Copied from Cadence's CadenceEngines at
-// 824d462, without diarization. Apple frameworks only, and no AudioModels: there is no model
-// file to pin.
+// `SpeechTranscription` is speech to text behind one protocol: the engine contract and the
+// types around it, Foundation only, so an app can talk about transcription without linking an
+// engine.
+//
+// `AppleSpeech` is Apple's on-device speech recognition as an engine for it: nothing downloads
+// but each language's assets, which macOS installs on first use and shares with every app.
+// Copied from Cadence's CadenceEngines at 824d462, without diarization. Apple frameworks only,
+// and no AudioModels: there is no model file to pin.
 //
 // SwiftPM resolves every dependency of a package, so an app that links only AudioModels
 // still fetches mlx-swift once. Nothing it does not link is built into it.
@@ -38,6 +41,7 @@ let package = Package(
     .library(name: "StemSeparation", targets: ["StemSeparation"]),
     .library(name: "NoteTranscription", targets: ["NoteTranscription"]),
     .library(name: "SpeechTranscription", targets: ["SpeechTranscription"]),
+    .library(name: "AppleSpeech", targets: ["AppleSpeech"]),
     .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
   ],
   dependencies: [
@@ -57,6 +61,7 @@ let package = Package(
         .copy("Resources/BasicPitch-NOTICE.txt"),
       ]),
     .target(name: "SpeechTranscription"),
+    .target(name: "AppleSpeech", dependencies: ["SpeechTranscription"]),
     .target(
       name: "SpeechSynthesis",
       dependencies: [
@@ -72,6 +77,8 @@ let package = Package(
       name: "NoteTranscriptionTests", dependencies: ["AudioModels", "NoteTranscription"],
       resources: [.copy("Fixtures")]),
     .testTarget(name: "SpeechTranscriptionTests", dependencies: ["SpeechTranscription"]),
+    .testTarget(
+      name: "AppleSpeechTests", dependencies: ["AppleSpeech", "SpeechTranscription"]),
     .testTarget(
       name: "SpeechSynthesisTests", dependencies: ["AudioModels", "MLXSupport", "SpeechSynthesis"],
       resources: [.copy("Fixtures")]),

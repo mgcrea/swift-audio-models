@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import Speech
+import SpeechTranscription
 
 /// Apple's on-device speech recognition, `SpeechAnalyzer` with `SpeechTranscriber`, built
 /// into macOS 26.

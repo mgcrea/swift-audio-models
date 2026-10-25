@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 
+@testable import AppleSpeech
 @testable import SpeechTranscription
 
 /// The real engine on speech `say` makes. Needs the English and French speech assets (they
