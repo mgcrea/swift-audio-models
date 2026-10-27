@@ -32,6 +32,16 @@ struct ParakeetEngineTests {
     #expect(FluidTypeBridge.scriptFilter(for: [LanguageCode("fr"), LanguageCode("ja")]) == nil)
   }
 
+  /// What a settings screen asks before it promises to keep Parakeet to a set of languages:
+  /// yes only where the script filter above would hold, so a mixed set never looks kept.
+  @Test func canKeepOnlyLanguagesOfOneScript() {
+    #expect(ParakeetEngine.canKeep(to: [LanguageCode("fr"), LanguageCode("en")]))
+    #expect(ParakeetEngine.canKeep(to: [LanguageCode("ru"), LanguageCode("uk")]))
+    #expect(!ParakeetEngine.canKeep(to: [LanguageCode("fr"), LanguageCode("ru")]))
+    #expect(!ParakeetEngine.canKeep(to: [LanguageCode("fr"), LanguageCode("ja")]))
+    #expect(!ParakeetEngine.canKeep(to: []))
+  }
+
   /// Every language Parakeet declares has to be placeable, or expecting it would quietly
   /// switch the filter off.
   @Test func everyParakeetLanguage_hasAnAlphabet() throws {

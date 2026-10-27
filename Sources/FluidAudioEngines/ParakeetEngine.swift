@@ -162,3 +162,19 @@ public actor ParakeetEngine: TranscriptionEngine {
     return Double(file.length) / file.processingFormat.sampleRate
   }
 }
+
+extension ParakeetEngine {
+
+  /// Whether Parakeet can be kept to `languages`, which it can only do when every one of them
+  /// is a language FluidAudio knows and they all share a script.
+  ///
+  /// Keeping Parakeet to a set of languages drops decoder candidates in other scripts and
+  /// nothing more (see `TranscriptionRequest.expectedLanguages`), so French and English can be
+  /// kept off Cyrillic but French and Russian cannot be kept to at all: the filter would erase
+  /// one of them, and the engine leaves decoding free instead. Ask before offering the choice,
+  /// so a mixed set does not look kept when it is not. An empty set is false: there is nothing
+  /// to keep to.
+  public static func canKeep(to languages: Set<LanguageCode>) -> Bool {
+    FluidTypeBridge.scriptFilter(for: languages) != nil
+  }
+}
