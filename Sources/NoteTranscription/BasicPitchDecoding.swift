@@ -75,10 +75,50 @@ enum BasicPitchDecoding {
     return BasicPitchOutput(frameCount: output.frameCount, frames: frames, onsets: onsets)
   }
 
-  static func notes(_ output: BasicPitchOutput, options: BasicPitchOptions) -> [TranscribedNote] {
+  /// `samples`, the audio the activations came from, is read only for
+  /// `BasicPitchOptions.restrikeRise`.
+  /// Frames a key must sound above the frame threshold, just before an onset, for the onset to
+  /// be on a held key. Not in basic-pitch: `BasicPitchOptions.restrikeRise`.
+  static let heldFrames = 3
+  /// Samples (93 ms) on each side of an onset that `rise` compares.
+  static let riseWindow = 2048
+  private static let riseHann = (0..<riseWindow).map {
+    0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(riseWindow - 1))
+  }
+
+  /// How much louder `pitch` sounds in the `riseWindow` samples from `centre` than in those
+  /// before it, in dB: its fundamental and next two harmonics, through a Hann window, by
+  /// Goertzel. Nil when either side runs past the audio. Not in basic-pitch.
+  static func rise(at centre: Int, pitch: Int, samples: [Float]) -> Double? {
+    let n = riseWindow
+    guard centre >= n, centre + n <= samples.count else { return nil }
+    let fundamental = 440 * pow(2, Double(pitch - 69) / 12)
+    func energy(from start: Int) -> Double {
+      var total = 0.0
+      for harmonic in 1...3 {
+        let frequency = fundamental * Double(harmonic)
+        guard frequency < Double(sampleRate) / 2 else { break }
+        let coefficient = 2 * cos(2 * Double.pi * frequency / Double(sampleRate))
+        var s1 = 0.0
+        var s2 = 0.0
+        for i in 0..<n {
+          let s = Double(samples[start + i]) * riseHann[i] + coefficient * s1 - s2
+          s2 = s1
+          s1 = s
+        }
+        total += s1 * s1 + s2 * s2 - coefficient * s1 * s2
+      }
+      return total
+    }
+    return 10 * log10((energy(from: centre) + 1e-12) / (energy(from: centre - n) + 1e-12))
+  }
+
+  static func notes(_ output: BasicPitchOutput, options: BasicPitchOptions, samples: [Float] = [])
+    -> [TranscribedNote]
+  {
     frameNotes(
       frames: output.frames, onsets: output.onsets, frameCount: output.frameCount,
-      options: options
+      options: options, samples: samples
     )
     .map {
       TranscribedNote(
@@ -91,7 +131,8 @@ enum BasicPitchDecoding {
   /// output_to_notes_polyphonic: notes from onset peaks, then the melodia pass for what
   /// sounds with no onset, in frames.
   static func frameNotes(
-    frames: [Float], onsets: [Float], frameCount n: Int, options: BasicPitchOptions
+    frames: [Float], onsets: [Float], frameCount n: Int, options: BasicPitchOptions,
+    samples: [Float] = []
   ) -> [FrameNote] {
     guard n > 0 else { return [] }
     let k = keys
@@ -113,8 +154,20 @@ enum BasicPitchDecoding {
     }
 
     // Onsets, latest first, as the Python walks them.
-    let peaks = onsetPeaks(
+    var peaks = onsetPeaks(
       frames: frames, onsets: onsets, frameCount: n, threshold: options.onsetThreshold)
+    if let restrikeRise = options.restrikeRise {
+      peaks = peaks.filter { t, f in
+        // A fresh key keeps its onset; so does one too near either end to measure.
+        guard t >= heldFrames,
+          (t - heldFrames..<t).allSatisfy({ Double(frames[$0 * k + f]) >= threshold }),
+          let rise = rise(
+            at: Int((time(ofFrame: t) * Double(sampleRate)).rounded()), pitch: f + midiOffset,
+            samples: samples)
+        else { return true }
+        return rise >= restrikeRise
+      }
+    }
     for (start, f) in peaks.reversed() {
       if start >= n - 1 { continue }
       var i = start + 1

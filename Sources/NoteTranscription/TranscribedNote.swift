@@ -40,14 +40,22 @@ public struct BasicPitchOptions: Sendable, Equatable {
   /// out and leaves anything played.
   public var levelFloor: Double?
 
+  /// Off by default, as in basic-pitch. When set, in dB: an onset on a key that is already
+  /// sounding starts a new note only if the key's pitch is at least this much louder after it
+  /// than before; otherwise the note goes on through it. On a separated stem the model hears
+  /// onsets inside held notes and Basic Pitch chops each into pieces; 3 joins most of those
+  /// and keeps most keys struck again.
+  public var restrikeRise: Double?
+
   public init(
     onsetThreshold: Double = 0.5, frameThreshold: Double = 0.3, minimumNoteLength: Double = 0.080,
-    levelFloor: Double? = nil
+    levelFloor: Double? = nil, restrikeRise: Double? = nil
   ) {
     self.onsetThreshold = onsetThreshold
     self.frameThreshold = frameThreshold
     self.minimumNoteLength = minimumNoteLength
     self.levelFloor = levelFloor
+    self.restrikeRise = restrikeRise
   }
 
   public static let `default` = BasicPitchOptions()

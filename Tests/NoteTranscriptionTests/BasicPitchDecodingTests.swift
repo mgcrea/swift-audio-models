@@ -82,6 +82,35 @@ struct BasicPitchDecodingTests {
     #expect(note.velocity == 114)
   }
 
+  /// An A4 held for ninety frames, with a second onset at frame 50, as the model hears inside
+  /// held notes of a separated stem. Basic Pitch splits it in two. With `restrikeRise`, the
+  /// audio decides: an A4 as loud after frame 50 as before is one note; an A4 struck again,
+  /// 6 dB louder, is two.
+  @Test func anOnsetInAHeldNoteSplitsItOnlyWhenTheKeyIsStruckAgain() {
+    let n = 120
+    var frames = [Float](repeating: 0, count: n * 88)
+    var onsets = [Float](repeating: 0, count: n * 88)
+    for t in 10..<100 { frames[t * 88 + 48] = 0.9 }
+    onsets[10 * 88 + 48] = 0.8
+    onsets[50 * 88 + 48] = 0.8
+    let restrike = Int((BasicPitchDecoding.time(ofFrame: 50) * 22_050).rounded())
+    func a4(louderAfterRestrike gain: Float) -> [Float] {
+      (0..<(n * BasicPitchDecoding.hop + 4096)).map { i in
+        (i < restrike ? 0.15 : 0.15 * gain) * Float(sin(2 * .pi * 440 * Double(i) / 22_050))
+      }
+    }
+    func notes(_ options: BasicPitchOptions, _ samples: [Float]) -> [[Int]] {
+      BasicPitchDecoding.frameNotes(
+        frames: frames, onsets: onsets, frameCount: n, options: options, samples: samples
+      ).map { [$0.start, $0.end] }.sorted { $0[0] < $1[0] }
+    }
+    let held = a4(louderAfterRestrike: 1)
+    let struck = a4(louderAfterRestrike: 2)
+    #expect(notes(.default, held) == [[10, 50], [50, 100]])
+    #expect(notes(BasicPitchOptions(restrikeRise: 3), held) == [[10, 100]])
+    #expect(notes(BasicPitchOptions(restrikeRise: 3), struck) == [[10, 50], [50, 100]])
+  }
+
   /// Basic Pitch divides by zero on silence (no rise anywhere) and gets NaN, which no onset
   /// passes; the port must give no notes rather than crash or invent some.
   @Test func silenceGivesNoNotes() {

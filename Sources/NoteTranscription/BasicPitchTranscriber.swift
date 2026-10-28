@@ -40,7 +40,7 @@ public final class BasicPitchTranscriber: NoteTranscriber, @unchecked Sendable {
     if let floor = options.levelFloor {
       output = BasicPitchDecoding.gated(output, samples: samples, floor: floor)
     }
-    return BasicPitchDecoding.notes(output, options: options)
+    return BasicPitchDecoding.notes(output, options: options, samples: samples)
   }
 
   /// run_inference: windows of 43,844 samples overlapping by 30 frames, after half an overlap
