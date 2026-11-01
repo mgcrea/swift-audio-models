@@ -20,6 +20,12 @@ import Testing
 /// BENCH_VARIANTS, a comma-separated list of row names, runs only those. The table is printed
 /// and also kept in the folder as streaming-bench-results.md, rewritten after every row.
 ///
+/// `parakeet-v3-chunked` is batch v3 on the utterances Silero's streaming VAD cuts from the
+/// same 100 ms buffers: threshold 0.5 (out below 0.35), a cut after 500 ms of silence, 100 ms
+/// of padding each side, and a hard cut at 15 s of speech, the same for every file. Its p95
+/// columns are the latency from feeding an utterance's last buffer to its text, and it adds
+/// how many utterances there were and their mean length. Its downloaded MB is the VAD's.
+///
 /// It prints numbers only, never a transcript: the recordings it is run on can be private
 /// conversations.
 ///
@@ -36,23 +42,33 @@ struct StreamingBenchTests {
   static let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
     .appending(path: "AudioModelsLiveTest/streaming-bench", directoryHint: .isDirectory)
 
-  /// The variants the plan names, plus the multilingual Nemotron 3.5, which FluidAudio ships
-  /// beside them without a `StreamingModelVariant` case (latin vocabulary: en, es, fr, it, pt,
-  /// de).
+  /// The variants the plan names; the multilingual Nemotron 3.5, which FluidAudio ships beside
+  /// them without a `StreamingModelVariant` case (latin vocabulary: en, es, fr, it, pt, de),
+  /// with and without its forced language prefix; and batch v3 on utterances a VAD cuts, which
+  /// is not a streaming model but could stand in for one.
   static let candidates: [Candidate] =
     [
       StreamingModelVariant.parakeetEou160ms, .parakeetEou320ms, .nemotron560ms,
       .nemotron1120ms, .parakeetUnified320ms, .parakeetUnified1120ms,
-    ].map(Candidate.variant) + [.multilingual(chunkMs: 560), .multilingual(chunkMs: 1120)]
+    ].map(Candidate.variant) + [
+      .multilingual(chunkMs: 560, forcedPrefix: false),
+      .multilingual(chunkMs: 1120, forcedPrefix: false),
+      .multilingual(chunkMs: 1120, forcedPrefix: true),
+      .multilingual(chunkMs: 2240, forcedPrefix: true),
+      .chunkedV3,
+    ]
 
   enum Candidate: Sendable {
     case variant(StreamingModelVariant)
-    case multilingual(chunkMs: Int)
+    case multilingual(chunkMs: Int, forcedPrefix: Bool)
+    case chunkedV3
 
     var name: String {
       switch self {
       case .variant(let variant): variant.rawValue
-      case .multilingual(let chunkMs): "nemotron-multilingual-\(chunkMs)ms"
+      case .multilingual(let chunkMs, let forced):
+        "nemotron-multilingual-\(chunkMs)ms" + (forced ? "-forced" : "")
+      case .chunkedV3: "parakeet-v3-chunked"
       }
     }
   }
@@ -129,6 +145,14 @@ struct StreamingBenchTests {
     var text = ""
     var timestamps: Int?
     var eou: Int?
+    var utterances: Int?
+    var hardCuts: Int?
+    var meanUtterance: Double?
+    /// p95 over the calls that did work (1 ms or more), first and last window. Where a chunk
+    /// is longer than a 100 ms buffer, most calls only check the buffer and return: at 2240 ms
+    /// fewer than 5 % of the calls run a chunk, and the p95 of all of them is an idle call's.
+    var busyFirstP95: Double?
+    var busyLastP95: Double?
   }
 
   // MARK: - The bench
@@ -176,10 +200,15 @@ struct StreamingBenchTests {
       let root = Self.cacheRoot.appending(path: candidate.name, directoryHint: .isDirectory)
       // What the variant's own folder holds once it has loaded, which is what it downloads
       // into an empty one, and stays true on a rerun that downloads nothing.
+      // For chunked v3, the VAD's: v3 itself is the batch row's, already installed.
       let downloaded: Int
       do {
-        let engine = try await Self.load(candidate, root: root, language: "en")
-        await engine.cleanup()
+        if case .chunkedV3 = candidate {
+          _ = try await VadManager(config: Self.vadConfig, modelDirectory: root)
+        } else {
+          let engine = try await Self.load(candidate, root: root, language: "en")
+          await engine.cleanup()
+        }
         downloaded = Self.bytes(under: root)
       } catch {
         for file in files { emit(Self.failedRow(candidate.name, file, error)) }
@@ -188,6 +217,7 @@ struct StreamingBenchTests {
       for file in files {
         do {
           let run = try await Self.offline {
+            if case .chunkedV3 = candidate { return try await Self.chunked(file, vadRoot: root) }
             let engine = try await Self.load(candidate, root: root, language: file.language)
             do {
               let run = try await Self.stream(file, through: engine)
@@ -238,7 +268,7 @@ struct StreamingBenchTests {
       // whole of it again for this callback: its cost belongs in the measured call.
       await manager.setPartialTranscriptCallback { _ in }
       return .streaming(manager)
-    case .multilingual(let chunkMs):
+    case .multilingual(let chunkMs, let forcedPrefix):
       let tag = language == "fr" ? "fr-FR" : "en-US"
       let directory = try await StreamingNemotronMultilingualAsrManager.downloadVariant(
         languageCode: tag, chunkMs: chunkMs, to: root)
@@ -246,9 +276,151 @@ struct StreamingBenchTests {
         configuration: MLModelConfigurationUtils.defaultConfiguration())
       try await manager.loadModels(from: directory)
       await manager.setLanguage(tag)
+      // Seeds the decoder with the language's tag after the language is set, and again on
+      // every reset: Whisper's hard language lock.
+      if forcedPrefix { await manager.setForcedPrefix(true) }
       await manager.setPartialCallback { _ in }
       return .multilingual(manager)
+    case .chunkedV3:
+      throw BenchError.unknownManager("parakeet-v3-chunked has no streaming engine")
     }
+  }
+
+  // MARK: - Batch v3 on utterances
+
+  /// Silero at Silero's own threshold, 0.5, rather than FluidAudio's 0.85: a word the VAD
+  /// misses is a word v3 never hears, so it errs towards speech. It leaves speech below 0.35.
+  static let vadConfig = VadConfig(defaultThreshold: 0.5)
+
+  /// An utterance ends after 500 ms below the threshold, with Silero's 100 ms of padding on
+  /// both sides. The VAD sees 256 ms chunks, so the silence it waits for is in practice 512 ms.
+  static let vadSegmentation = VadSegmentationConfig(minSilenceDuration: 0.5, speechPadding: 0.1)
+
+  /// Speech that runs on for 15 s is cut there regardless: v3's window, so no utterance is
+  /// split again inside the engine.
+  static let maxUtteranceSamples = 15 * 16_000
+
+  /// `file` fed in 100 ms buffers to Silero's streaming VAD, each utterance it closes
+  /// transcribed at once by batch v3 with the language hint, the texts joined. Latency is from
+  /// the start of feeding the buffer that closed an utterance to its text being back; the
+  /// windows place an utterance by where it ends. RTF counts the VAD and v3.
+  static func chunked(_ file: BenchFile, vadRoot: URL) async throws -> Run {
+    let vad = try await VadManager(config: vadConfig, modelDirectory: vadRoot)
+    let engine = try ParakeetEngine(
+      entry: .parakeetV3, folder: try await LiveFluidAudioTests.installed(.parakeetV3))
+    try await engine.prepare()
+    // Warmed first, as an app holding the engine would have it: the first predictions after a
+    // load pay for Core ML's own set-up, which belongs to no utterance.
+    for _ in 0..<2 {
+      _ = try await engine.transcribe(
+        TranscriptionRequest(
+          audio: .samples([Float](repeating: 0, count: 16_000), sampleRate: 16_000),
+          languageHint: LanguageCode(file.language)))
+    }
+
+    let input = try AVAudioFile(forReading: file.url)
+    let format = input.processingFormat
+    guard format.sampleRate == 16_000, format.channelCount == 1 else {
+      throw BenchError.format
+    }
+    let frames = AVAudioFrameCount(1_600)
+    let clock = ContinuousClock()
+    let window = 600.0
+    var busy: Duration = .zero
+    var first: [Double] = []
+    var last: [Double] = []
+    var texts: [String] = []
+    var lengths: [Double] = []
+    var hardCuts = 0
+
+    var state = await vad.makeStreamState()
+    var pending: [Float] = []
+    // Audio kept from `base` on: from the open utterance's start, or a second back.
+    var audio: [Float] = []
+    var base = 0
+    var start: Int?
+
+    func transcribe(_ from: Int, _ to: Int, fedAt: ContinuousClock.Instant) async throws {
+      guard to > from else { return }
+      var samples = Array(audio[(from - base)..<(to - base)])
+      // FluidAudio refuses under 0.3 s; a second of silence after is what it pads to anyway.
+      if samples.count < 16_000 {
+        samples += [Float](repeating: 0, count: 16_000 - samples.count)
+      }
+      let begin = clock.now
+      let output = try await engine.transcribe(
+        TranscriptionRequest(
+          audio: .samples(samples, sampleRate: 16_000),
+          languageHint: LanguageCode(file.language)))
+      let end = clock.now
+      busy += end - begin
+      texts.append(output.text)
+      lengths.append(Double(to - from) / 16_000)
+      let latency = (end - fedAt).seconds * 1000
+      let position = Double(to) / 16_000
+      if position <= window { first.append(latency) }
+      if position > file.duration - window { last.append(latency) }
+    }
+
+    var fedAt = clock.now
+    while input.framePosition < input.length {
+      guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+        let channel = buffer.floatChannelData?[0]
+      else { throw BenchError.buffer }
+      try input.read(into: buffer, frameCount: frames)
+      if buffer.frameLength == 0 { break }
+      fedAt = clock.now
+      let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+      audio += samples
+      pending += samples
+      let fed = base + audio.count
+
+      var cuts: [(Int, Int)] = []
+      while pending.count >= VadManager.chunkSize {
+        let chunk = Array(pending.prefix(VadManager.chunkSize))
+        pending.removeFirst(VadManager.chunkSize)
+        let begin = clock.now
+        let result = try await vad.processStreamingChunk(
+          chunk, state: state, config: vadSegmentation)
+        busy += clock.now - begin
+        state = result.state
+        guard let event = result.event else { continue }
+        if event.isStart, start == nil {
+          start = max(base, event.sampleIndex)
+        } else if event.isEnd, let open = start {
+          cuts.append((open, min(fed, event.sampleIndex)))
+          start = nil
+        }
+      }
+      while let open = start, fed - open >= maxUtteranceSamples {
+        cuts.append((open, open + maxUtteranceSamples))
+        start = open + maxUtteranceSamples
+        hardCuts += 1
+      }
+      for (from, to) in cuts { try await transcribe(from, to, fedAt: fedAt) }
+
+      let keep = start ?? max(base, state.processedSamples - 16_000)
+      if keep - base > 160_000 {
+        audio.removeFirst(keep - base)
+        base = keep
+      }
+    }
+    if !pending.isEmpty {
+      let begin = clock.now
+      let result = try await vad.processStreamingChunk(
+        pending, state: state, config: vadSegmentation)
+      busy += clock.now - begin
+      if let event = result.event, event.isStart, start == nil {
+        start = max(base, event.sampleIndex)
+      }
+    }
+    if let open = start { try await transcribe(open, base + audio.count, fedAt: fedAt) }
+
+    return Run(
+      firstP95: percentile95(first), lastP95: percentile95(last), firstMean: mean(first),
+      lastMean: mean(last), rtf: busy.seconds / file.duration,
+      text: texts.joined(separator: " "), utterances: texts.count, hardCuts: hardCuts,
+      meanUtterance: mean(lengths))
   }
 
   /// `file` fed through `engine` in 100 ms buffers, each appended and then processed, as
@@ -292,7 +464,8 @@ struct StreamingBenchTests {
     return Run(
       firstP95: percentile95(first), lastP95: percentile95(last), firstMean: mean(first),
       lastMean: mean(last), rtf: busy.seconds / position, text: text, timestamps: timestamps,
-      eou: eou)
+      eou: eou, busyFirstP95: percentile95(first.filter { $0 >= 1 }),
+      busyLastP95: percentile95(last.filter { $0 >= 1 }))
   }
 
   /// Batch Parakeet v3's text for `file`, through the package's own engine, and its RTF.
@@ -360,22 +533,56 @@ struct StreamingBenchTests {
     return String(folded).split(separator: " ")
   }
 
-  /// Word error rate in percent: the word-level edit distance over the reference's length.
-  static func wer(reference: String, hypothesis: String) -> Double {
+  /// Word error rate in percent, with its substitutions, deletions and insertions: which of
+  /// the three dominates says whether words were misheard, never heard, or invented.
+  struct WordErrors {
+    var total = 0.0
+    var substitutions = 0.0
+    var deletions = 0.0
+    var insertions = 0.0
+  }
+
+  /// The word-level edit distance over the reference's length. Each cell carries its own
+  /// counts, so the split comes out of the same two-row pass as the distance.
+  static func wer(reference: String, hypothesis: String) -> WordErrors {
     let ref = words(reference)
     let hyp = words(hypothesis)
-    guard !ref.isEmpty else { return hyp.isEmpty ? 0 : 100 }
-    var previous = Array(0...hyp.count)
-    var current = [Int](repeating: 0, count: hyp.count + 1)
-    for i in 1...ref.count {
-      current[0] = i
-      for j in stride(from: 1, through: hyp.count, by: 1) {
-        let substitution = previous[j - 1] + (ref[i - 1] == hyp[j - 1] ? 0 : 1)
-        current[j] = min(substitution, previous[j] + 1, current[j - 1] + 1)
+    guard !ref.isEmpty else { return WordErrors(total: hyp.isEmpty ? 0 : 100) }
+    struct Cell {
+      var cost = 0
+      var s = 0
+      var d = 0
+      var i = 0
+    }
+    var previous = (0...hyp.count).map { Cell(cost: $0, i: $0) }
+    var current = [Cell](repeating: Cell(), count: hyp.count + 1)
+    for row in 1...ref.count {
+      current[0] = Cell(cost: row, d: row)
+      for column in stride(from: 1, through: hyp.count, by: 1) {
+        var best = previous[column - 1]
+        if ref[row - 1] != hyp[column - 1] {
+          best.cost += 1
+          best.s += 1
+        }
+        if previous[column].cost + 1 < best.cost {
+          best = previous[column]
+          best.cost += 1
+          best.d += 1
+        }
+        if current[column - 1].cost + 1 < best.cost {
+          best = current[column - 1]
+          best.cost += 1
+          best.i += 1
+        }
+        current[column] = best
       }
       swap(&previous, &current)
     }
-    return 100 * Double(previous[hyp.count]) / Double(ref.count)
+    let last = previous[hyp.count]
+    let scale = 100 / Double(ref.count)
+    return WordErrors(
+      total: Double(last.cost) * scale, substitutions: Double(last.s) * scale,
+      deletions: Double(last.d) * scale, insertions: Double(last.i) * scale)
   }
 
   static func percentile95(_ values: [Double]) -> Double {
@@ -392,12 +599,14 @@ struct StreamingBenchTests {
 
   static let header = """
     | variant | file | lang | min | p95 first 10 min (ms) | p95 last 10 min (ms) | p95 growth \
-    | mean growth | RTF | WER % | WER vs | timestamps | EOU events | downloaded MB | status |
-    |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+    | mean growth | busy p95 first / last (ms) | busy p95 growth | RTF | WER % | S / D / I % | WER vs \
+    | timestamps | EOU events | utterances (hard cuts) | mean utterance s | downloaded MB \
+    | status |
+    |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
     """
 
   static func row(
-    _ name: String, _ file: BenchFile, run: Run?, rtf: Double, wer: Double?, against: String,
+    _ name: String, _ file: BenchFile, run: Run?, rtf: Double, wer: WordErrors?, against: String,
     downloaded: Int?, status: String
   ) -> String {
     func number(_ value: Double?, _ digits: Int) -> String {
@@ -409,8 +618,19 @@ struct StreamingBenchTests {
       number(run?.firstP95, 2), number(run?.lastP95, 2),
       number(run.map { $0.lastP95 / $0.firstP95 }, 2),
       number(run.map { $0.lastMean / $0.firstMean }, 2),
-      number(rtf, 3), number(wer, 1), against,
+      run?.busyFirstP95.map { busy in
+        "\(number(busy, 2)) / \(number(run?.busyLastP95, 2))"
+      } ?? "-",
+      number(run.flatMap { run in run.busyLastP95.map { $0 / (run.busyFirstP95 ?? .nan) } }, 2),
+      number(rtf, 3), number(wer?.total, 1),
+      wer.map {
+        [$0.substitutions, $0.deletions, $0.insertions].map { number($0, 1) }
+          .joined(separator: " / ")
+      } ?? "-",
+      against,
       run?.timestamps.map(String.init) ?? "-", run?.eou.map(String.init) ?? "-",
+      run?.utterances.map { "\($0) (\(run?.hardCuts ?? 0))" } ?? "-",
+      number(run?.meanUtterance, 1),
       number(downloaded.map { Double($0) / 1_000_000 }, 0), status,
     ]
     return "| " + cells.joined(separator: " | ") + " |"
@@ -421,13 +641,14 @@ struct StreamingBenchTests {
   static func failedRow(_ name: String, _ file: BenchFile, _ error: any Error) -> String {
     let cells =
       [name, file.name, file.language, String(format: "%.1f", file.duration / 60)]
-      + Array(repeating: "-", count: 10) + ["failed: \(type(of: error))"]
+      + Array(repeating: "-", count: 15) + ["failed: \(type(of: error))"]
     return "| " + cells.joined(separator: " | ") + " |"
   }
 
   enum BenchError: Error {
     case unknownManager(String)
     case buffer
+    case format
   }
 }
 
