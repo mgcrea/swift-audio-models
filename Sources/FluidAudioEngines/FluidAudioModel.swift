@@ -3,17 +3,19 @@ import FluidAudio
 import Foundation
 
 /// What an entry is in FluidAudio's own terms: the version and precision its ASR loader takes,
-/// or which diarizer and preset. The entries stay plain `AudioModels` data; this is where they
-/// meet FluidAudio's enums, so a wrong mapping fails a test rather than a user's download.
+/// which diarizer and preset, or the speech detector. The entries stay plain `AudioModels`
+/// data; this is where they meet FluidAudio's enums, so a wrong mapping fails a test rather
+/// than a user's download.
 enum FluidAudioModel: Sendable {
   case asr(AsrModelVersion, ParakeetEncoderPrecision)
   case pyannote
   case nemotron(Nemotron3Config)
+  case vad
 
   /// Every entry this package runs on FluidAudio, which is every repository the fetcher pins.
   static let entries: [ModelEntry] = [
     .parakeetV3, .parakeetV3Int4, .parakeetUltra, .parakeetV2, .pyannoteDiarizer,
-    .nemotron3Diarizer,
+    .nemotron3Diarizer, .sileroVad,
   ]
 
   /// Keyed by id, which never changes, so nil means the entry is not FluidAudio's.
@@ -27,6 +29,7 @@ enum FluidAudioModel: Sendable {
     case ModelEntry.pyannoteDiarizer.id: .pyannote
     case ModelEntry.nemotron3Diarizer.id:
       Nemotron3Config.preset(named: "fast128").map(Self.nemotron)
+    case ModelEntry.sileroVad.id: .vad
     default: nil
     }
   }
@@ -43,9 +46,11 @@ enum FluidAudioModel: Sendable {
   /// the second. Nemotron's goes through `ModelHub.download(_:subdirectory:to:)`, which compiles
   /// nothing. The first `loadModels` call downloads the repository's whole required set, so the
   /// later calls of the same install find it on disk and report their download phase done.
+  /// The VAD's goes through `ModelHub.download(_:to:)`, which compiles nothing but reports
+  /// through a repository load's reporter, its download in the first half.
   var downloadPhaseWeight: Double {
     switch self {
-    case .asr, .pyannote: 0.5
+    case .asr, .pyannote, .vad: 0.5
     case .nemotron: 1.0
     }
   }
@@ -59,6 +64,7 @@ enum FluidAudioModel: Sendable {
     case .asr(let version, _): AsrModels.defaultCacheDirectory(for: version).lastPathComponent
     case .pyannote: Repo.diarizer.folderName
     case .nemotron: Repo.nemotron3Diarization.folderName
+    case .vad: Repo.vad.folderName
     }
   }
 }

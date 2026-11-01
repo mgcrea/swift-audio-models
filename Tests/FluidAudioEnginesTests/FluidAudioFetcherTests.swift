@@ -33,7 +33,7 @@ struct FluidAudioFetcherTests {
         #expect(overrides[pin.repo] == pin.revision, "\(pin.repo)")
       }
     }
-    #expect(FluidAudioModel.entries.count == 6)
+    #expect(FluidAudioModel.entries.count == 7)
   }
 
   /// An engine loads pyannote without making a fetcher, so with no override set when no
@@ -103,6 +103,32 @@ struct FluidAudioFetcherTests {
     try remove(bundle)
     try write(to: "\(folder)/monolithic/Nemotron3Diarizer_offline.mlmodelc/coremldata.bin")
     #expect(!fetcher.isComplete(source, at: temp.url))
+  }
+
+  /// The VAD's one compiled model, and the marker of the commit it came from: FluidAudio's own
+  /// loader would delete and download again a folder whose marker names another one.
+  @Test func vadIsCompleteOnlyWithItsModelAndMarker() throws {
+    let source = try #require(ModelEntry.sileroVad.sdk)
+    let model = "silero-vad/\(ModelNames.VAD.sileroVadFile)"
+    try write(to: "\(model)/coremldata.bin")
+    #expect(!fetcher.isComplete(source, at: temp.url), "no marker")
+
+    try write(source.pins[0].revision + "\n", to: "silero-vad/.fluidaudio-revision")
+    #expect(fetcher.isComplete(source, at: temp.url))
+
+    try write(String(repeating: "0", count: 40) + "\n", to: "silero-vad/.fluidaudio-revision")
+    #expect(!fetcher.isComplete(source, at: temp.url), "a marker naming another commit")
+
+    try write(source.pins[0].revision + "\n", to: "silero-vad/.fluidaudio-revision")
+    try remove("\(model)/coremldata.bin")
+    #expect(!fetcher.isComplete(source, at: temp.url), "a compiled model without coremldata.bin")
+  }
+
+  /// Built from a folder without the model, the VAD refuses rather than download it.
+  @Test func theVadRefusesAFolderWithoutTheModel() async throws {
+    await #expect(throws: FluidAudioEngineError.notInstalled("Silero VAD")) {
+      _ = try await SileroVad.manager(from: temp.url, threshold: 0.5)
+    }
   }
 
   /// A source that is none of the entries is no model the fetcher knows how to load.

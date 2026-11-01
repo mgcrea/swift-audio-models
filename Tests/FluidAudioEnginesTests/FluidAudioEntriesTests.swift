@@ -115,8 +115,56 @@ struct FluidAudioEntriesTests {
     #expect(License.ccBy4.url.absoluteString == "https://creativecommons.org/licenses/by/4.0/")
   }
 
+  /// Silero's entry has tests of its own: its step is not a transcriber's or a diarizer's,
+  /// and its weights are one small compiled model.
+  @Test func vadEntryIsPinnedToACommit() throws {
+    let source = try #require(ModelEntry.sileroVad.sdk)
+    #expect(source.sdk == FluidAudioFetcher.sdk)
+    #expect(source.folderExtension == "fluid")
+    #expect(source.pins.map(\.repo) == ["FluidInference/silero-vad-coreml"])
+    for pin in source.pins {
+      #expect(pin.revision.count == 40 && pin.revision.allSatisfy(hex.contains), "\(pin.repo)")
+    }
+    #expect(!source.weights.isEmpty)
+    for file in source.weights {
+      #expect(file.sha256.count == 64 && file.sha256.allSatisfy(hex.contains), "\(file.path)")
+      #expect(file.bytes > 0, "\(file.path)")
+    }
+  }
+
+  @Test func vadEntryDeclaresTheSpeechStep() {
+    #expect(ModelEntry.sileroVad.id == "silero-vad")
+    #expect(ModelEntry.sileroVad.step == .detectSpeech)
+  }
+
+  /// What FluidAudio fetches for the VAD, as listed at the pinned commit: the compiled model's
+  /// five files and the root `config.json`.
+  @Test func vadEntryBytesAreTheSumOfItsFiles() throws {
+    let source = try #require(ModelEntry.sileroVad.sdk)
+    let files: [Int64] = [243, 625, 3_335, 176_918, 882_304, 2]
+    #expect(source.bytes == files.reduce(0, +))
+    #expect(ModelEntry.sileroVad.totalBytes == source.bytes)
+    #expect(source.weights.count == 1)
+    #expect(source.weights.reduce(0) { $0 + $1.bytes } == 882_304)
+    #expect(882_304 < source.bytes, "the weights are part of the download")
+  }
+
+  /// Silero VAD is MIT; its model card credits the Silero Team for the model and FluidAudio
+  /// for the conversion.
+  @Test func vadNamesItsAuthorLicenceAndCredit() throws {
+    let entry = ModelEntry.sileroVad
+    #expect(entry.author == "Silero Team")
+    #expect(entry.license == .mit)
+    #expect(entry.attribution == "Silero VAD by Silero Team, Core ML conversion by FluidAudio")
+    let model = try #require(FluidAudioModel.of(entry))
+    #expect(model.folderName == "silero-vad")
+    for file in try #require(entry.sdk).weights {
+      #expect(file.path.hasPrefix("silero-vad/"), "\(file.path)")
+    }
+  }
+
   @Test func noUserStringHasAnEmDashOrAnApp() {
-    for entry in entries {
+    for entry in entries + [.sileroVad] {
       for text in [entry.displayName, entry.summary, entry.attribution ?? ""] {
         #expect(!text.contains("—"), "\(entry.id): \(text)")
         for app in ["Pochette", "Pupitre", "Cadence"] {

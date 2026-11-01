@@ -58,6 +58,10 @@ public struct FluidAudioFetcher: SDKFetcher {
     case .nemotron(let config):
       _ = try await Nemotron3Models.loadFromHuggingFace(
         config: config, cacheDirectory: folder, progressHandler: handler)
+    case .vad:
+      // Takes the models root, like pyannote's, and downloads without loading. `VadManager`'s
+      // own loader would put the folder under a `Models` subfolder of the one it is given.
+      try await ModelHub.download(.vad, to: folder, progressHandler: handler)
     }
     try Task.checkCancellation()
     meter.finish()
@@ -92,18 +96,33 @@ public struct FluidAudioFetcher: SDKFetcher {
       return AsrModels.modelsExist(at: directory, version: version, encoderPrecision: precision)
     case .pyannote:
       // FluidAudio's list, which has `plda-parameters.json` beside the four compiled models:
-      // the loader reads it last, after compiling them all. A compiled model counts once its
-      // `coremldata.bin` is there, as in FluidAudio's own check for an interrupted download:
-      // a bare folder passes for one whose weights stopped halfway.
-      return Self.matchesRevision(at: directory, revision: source.pins[0].revision)
-        && ModelNames.OfflineDiarizer.requiredModels.allSatisfy { name in
-          let path = directory.appending(path: name)
-          let file = name.hasSuffix(".mlmodelc") ? path.appending(path: "coremldata.bin") : path
-          return FileManager.default.fileExists(atPath: file.path)
-        }
+      // the loader reads it last, after compiling them all.
+      return Self.repositoryIsComplete(
+        at: directory, revision: source.pins[0].revision,
+        required: ModelNames.OfflineDiarizer.requiredModels)
+    case .vad:
+      // The one compiled model `VadManager` loads.
+      return Self.repositoryIsComplete(
+        at: directory, revision: source.pins[0].revision,
+        required: ModelNames.VAD.requiredModels)
     case .nemotron(let config):
       return Self.nemotronIsCurrent(at: directory, config: config)
     }
+  }
+
+  /// Whether a repository FluidAudio downloads whole is in `directory`, from `revision`, with
+  /// every file of `required`. A compiled model counts once its `coremldata.bin` is there, as
+  /// in FluidAudio's own check for an interrupted download: a bare folder passes for one whose
+  /// weights stopped halfway.
+  static func repositoryIsComplete(at directory: URL, revision: String, required: Set<String>)
+    -> Bool
+  {
+    matchesRevision(at: directory, revision: revision)
+      && required.allSatisfy { name in
+        let path = directory.appending(path: name)
+        let file = name.hasSuffix(".mlmodelc") ? path.appending(path: "coremldata.bin") : path
+        return FileManager.default.fileExists(atPath: file.path)
+      }
   }
 
   /// Whether the folder was filled from `revision`. This mirrors FluidAudio's internal

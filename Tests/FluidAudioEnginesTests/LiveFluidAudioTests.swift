@@ -124,6 +124,28 @@ struct LiveFluidAudioTests {
     #expect(Set(output.turns.map(\.speakerKey)).count == 2, "\(output.turns)")
   }
 
+  /// Installed by the store at its pinned commit, then built from that folder offline: speech
+  /// `say` makes reads as speech, and the silence after it does not.
+  @Test func sileroVadInstallsAndHearsSpeech() async throws {
+    let folder = try await Self.installed(.sileroVad)
+    let marker = try String(
+      contentsOf: folder.appending(path: "silero-vad/.fluidaudio-revision"), encoding: .utf8)
+    #expect(
+      marker.trimmingCharacters(in: .whitespacesAndNewlines)
+        == "b419383c55c110e2c9271fa6ee0ea83d03c70d96")
+    let url = try Spoken.say(Self.english, language: "en")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let samples = try AudioConverter().resampleAudioFile(url)
+    let silence = [Float](repeating: 0, count: 2 * VadManager.chunkSize)
+    let results = try await Self.offline {
+      let vad = try await SileroVad.manager(from: folder, threshold: 0.5)
+      return try await vad.process(samples + silence)
+    }
+    let speech = results.dropLast(2)
+    #expect(speech.contains { $0.probability > 0.5 }, "\(speech.map(\.probability))")
+    #expect(results.suffix(2).allSatisfy { $0.probability < 0.5 })
+  }
+
   /// Straight into a folder of the user's, where FluidAudio's own tools find it.
   @Test func aUserFolderInstallsInFluidAudiosLayout() async throws {
     let temp = TempDir()

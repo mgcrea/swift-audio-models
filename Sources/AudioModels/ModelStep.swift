@@ -11,4 +11,6 @@ public enum ModelStep: String, CaseIterable, Sendable {
   case transcribe
   /// Who spoke when.
   case diarize
+  /// Where speech starts and stops, so a live stream can be cut at its pauses.
+  case detectSpeech
 }
