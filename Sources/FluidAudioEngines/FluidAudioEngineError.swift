@@ -10,12 +10,19 @@ public enum FluidAudioEngineError: Error, Equatable, LocalizedError {
   /// FluidAudio loader but Parakeet's would download what is missing, in the middle of a
   /// transcription, with no progress shown; an engine here refuses instead.
   case notInstalled(String)
+  /// `StreamingTranscriber.start` while its last session has neither finished nor been
+  /// cancelled: its engine reads one utterance at a time.
+  case sessionInProgress
+  /// The 16 kHz mono format a live session takes could not be made.
+  case unsupportedAudioFormat
 
   public var errorDescription: String? {
     switch self {
     case .wrongModel(let id): "\(id) isn't a model this engine runs."
     case .notInstalled(let name):
       "\(name) isn't installed, or some of its files are missing. Download it again."
+    case .sessionInProgress: "A live transcription is already running."
+    case .unsupportedAudioFormat: "Live transcription could not set up its audio format."
     }
   }
 }

@@ -23,8 +23,8 @@ import PackageDescription
 // checkpoint. mlx-swift only: no tokenizer or Hugging Face package.
 //
 // `SpeechTranscription` is speech to text behind one protocol: the engine contract and the
-// types around it, Foundation only, so an app can talk about transcription without linking an
-// engine.
+// types around it, Foundation only but for the AVFoundation format and buffers a live session
+// takes, so an app can talk about transcription without linking an engine.
 //
 // `AppleSpeech` is Apple's on-device speech recognition as an engine for it: nothing downloads
 // but each language's assets, which macOS installs on first use and shares with every app.

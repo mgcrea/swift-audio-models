@@ -23,11 +23,14 @@ import Testing
 /// `parakeet-v3-chunked` is batch v3 on the utterances Silero's streaming VAD cuts from the
 /// same 100 ms buffers: threshold 0.5 (out below 0.35), a cut after 500 ms of silence, 100 ms
 /// of padding each side, and a hard cut at 15 s of speech, the same for every file. Its p95
-/// columns are the latency from feeding an utterance's last buffer to its text, and it adds
-/// how many utterances there were and their mean length. Its downloaded MB is the VAD's.
-/// `-smart` rows cut an utterance that reaches 12 s at its quietest chunk of the last 3 s
-/// instead (soft cuts), keeping 15 s as the cap; `-300` and `-250` set the silence to 0.3 s
-/// and 0.25 s (see `vadSegmentation`).
+/// columns are the latency from feeding the buffer that closed the utterance to its text, each
+/// with n, the utterances in its window, and it adds how many utterances there were and their
+/// mean length. Its downloaded MB is the VAD's. `-smart` rows cut an utterance that reaches
+/// 12 s at its quietest chunk of the last 3 s instead (soft cuts), keeping 15 s as the cap;
+/// `-300` and `-250` set the silence to 0.3 s and 0.25 s (see `vadSegmentation`).
+/// `-smart-250` is the live engine `StreamingTranscriber` ships, and it cuts with the same
+/// `UtteranceCutter`, so what it measures is what ships: that adds joining a soft cut's
+/// remainder under 0.3 s back to the utterance before it, counted after the soft and hard cuts.
 ///
 /// It prints numbers only, never a transcript: the recordings it is run on can be private
 /// conversations.
@@ -70,6 +73,11 @@ struct StreamingBenchTests {
     /// `smart` cuts a long utterance at its quietest chunk rather than at 15 s; `minSilence` is
     /// the VAD's `minSilenceDuration`.
     case chunkedV3(smart: Bool, minSilence: Double)
+
+    /// The row that cuts with `UtteranceCutter`, whose settings are these.
+    var cutsLikeTheLiveEngine: Bool {
+      if case .chunkedV3(true, 0.25) = self { true } else { false }
+    }
 
     var name: String {
       switch self {
@@ -158,6 +166,11 @@ struct StreamingBenchTests {
     var utterances: Int?
     var softCuts: Int?
     var hardCuts: Int?
+    /// Soft cuts' remainders joined back, for the row that cuts with `UtteranceCutter`.
+    var joinedFragments: Int?
+    /// How many utterances each latency window holds, for the chunked rows.
+    var firstCount: Int?
+    var lastCount: Int?
     var meanUtterance: Double?
     /// p95 over the calls that did work (1 ms or more), first and last window. Where a chunk
     /// is longer than a 100 ms buffer, most calls only check the buffer and return: at 2240 ms
@@ -230,7 +243,8 @@ struct StreamingBenchTests {
           let run = try await Self.offline {
             if case .chunkedV3(let smart, let minSilence) = candidate {
               return try await Self.chunked(
-                file, vadRoot: root, smart: smart, minSilence: minSilence)
+                file, vadRoot: root, smart: smart, minSilence: minSilence,
+                cutter: candidate.cutsLikeTheLiveEngine ? UtteranceCutter() : nil)
             }
             let engine = try await Self.load(candidate, root: root, language: file.language)
             do {
@@ -268,7 +282,8 @@ struct StreamingBenchTests {
     switch candidate {
     case .variant(let variant):
       let manager = variant.createManager(
-        configuration: MLModelConfigurationUtils.defaultConfiguration())
+        configuration: MLModelConfigurationUtils.defaultConfiguration(
+          computeUnits: .cpuAndNeuralEngine))
       if let eou = manager as? StreamingEouAsrManager {
         try await eou.loadModels(to: root)
       } else if let nemotron = manager as? StreamingNemotronAsrManager {
@@ -287,7 +302,8 @@ struct StreamingBenchTests {
       let directory = try await StreamingNemotronMultilingualAsrManager.downloadVariant(
         languageCode: tag, chunkMs: chunkMs, to: root)
       let manager = StreamingNemotronMultilingualAsrManager(
-        configuration: MLModelConfigurationUtils.defaultConfiguration())
+        configuration: MLModelConfigurationUtils.defaultConfiguration(
+          computeUnits: .cpuAndNeuralEngine))
       try await manager.loadModels(from: directory)
       await manager.setLanguage(tag)
       // Seeds the decoder with the language's tag after the language is set, and again on
@@ -304,7 +320,7 @@ struct StreamingBenchTests {
 
   /// Silero at Silero's own threshold, 0.5, rather than FluidAudio's 0.85: a word the VAD
   /// misses is a word v3 never hears, so it errs towards speech. It leaves speech below 0.35.
-  static let vadConfig = VadConfig(defaultThreshold: 0.5)
+  static let vadConfig = VadConfig(defaultThreshold: 0.5, computeUnits: .cpuAndNeuralEngine)
 
   /// An utterance ends after `minSilence` below the threshold, with Silero's 100 ms of padding
   /// on both sides. The VAD sees 256 ms chunks and starts counting at the end of the first quiet
@@ -329,10 +345,13 @@ struct StreamingBenchTests {
   /// `file` fed in 100 ms buffers to Silero's streaming VAD, each utterance it closes
   /// transcribed at once by batch v3 with the language hint, the texts joined. Latency is from
   /// the start of feeding the buffer that closed an utterance to its text being back; the
-  /// windows place an utterance by where it ends. RTF counts the VAD and v3.
-  static func chunked(_ file: BenchFile, vadRoot: URL, smart: Bool, minSilence: Double)
-    async throws -> Run
-  {
+  /// windows place an utterance by where it ends. RTF counts the VAD and v3. With a `cutter`,
+  /// the VAD's probabilities go to it and its cuts are the utterances; without one, the VAD's
+  /// own events and the cuts written out below are.
+  static func chunked(
+    _ file: BenchFile, vadRoot: URL, smart: Bool, minSilence: Double, cutter: UtteranceCutter?
+  ) async throws -> Run {
+    var cutter = cutter
     let segmentation = vadSegmentation(minSilence: minSilence)
     let vad = try await VadManager(config: vadConfig, modelDirectory: vadRoot)
     let engine = try ParakeetEngine(
@@ -416,6 +435,13 @@ struct StreamingBenchTests {
           chunk, state: state, config: segmentation)
         busy += clock.now - begin
         state = result.state
+        if let events = cutter?.push(result.probability) {
+          for case .closed(let range) in events {
+            cuts.append((range.lowerBound, range.upperBound))
+          }
+          start = cutter?.openStart
+          continue
+        }
         probabilities.append((state.processedSamples, result.probability))
         if let event = result.event {
           if event.isStart, start == nil {
@@ -442,14 +468,14 @@ struct StreamingBenchTests {
         let floor = start ?? state.processedSamples
         probabilities.removeAll { $0.end <= floor }
       }
-      while let open = start, fed - open >= maxUtteranceSamples {
+      while cutter == nil, let open = start, fed - open >= maxUtteranceSamples {
         cuts.append((open, open + maxUtteranceSamples))
         start = open + maxUtteranceSamples
         hardCuts += 1
       }
       for (from, to) in cuts { try await transcribe(from, to, fedAt: fedAt) }
 
-      let keep = start ?? max(base, state.processedSamples - 16_000)
+      let keep = min(cutter?.keepFrom ?? .max, start ?? max(base, state.processedSamples - 16_000))
       if keep - base > 160_000 {
         audio.removeFirst(keep - base)
         base = keep
@@ -460,17 +486,26 @@ struct StreamingBenchTests {
       let result = try await vad.processStreamingChunk(
         pending, state: state, config: segmentation)
       busy += clock.now - begin
-      if let event = result.event, event.isStart, start == nil {
+      if cutter != nil {
+        _ = cutter?.push(result.probability, count: pending.count)
+      } else if let event = result.event, event.isStart, start == nil {
         start = max(base, event.sampleIndex)
       }
     }
-    if let open = start { try await transcribe(open, base + audio.count, fedAt: fedAt) }
+    if let events = cutter?.finish(at: base + audio.count) {
+      for case .closed(let range) in events {
+        try await transcribe(range.lowerBound, range.upperBound, fedAt: fedAt)
+      }
+    } else if let open = start {
+      try await transcribe(open, base + audio.count, fedAt: fedAt)
+    }
 
     return Run(
       firstP95: percentile95(first), lastP95: percentile95(last), firstMean: mean(first),
       lastMean: mean(last), rtf: busy.seconds / file.duration,
-      text: texts.joined(separator: " "), utterances: texts.count, softCuts: softCuts,
-      hardCuts: hardCuts,
+      text: texts.joined(separator: " "), utterances: texts.count,
+      softCuts: cutter?.softCuts ?? softCuts, hardCuts: cutter?.hardCuts ?? hardCuts,
+      joinedFragments: cutter?.joinedFragments, firstCount: first.count, lastCount: last.count,
       meanUtterance: mean(lengths))
   }
 
@@ -666,7 +701,8 @@ struct StreamingBenchTests {
     }
     let cells: [String] = [
       name, file.name, file.language, number(file.duration / 60, 1),
-      number(run?.firstP95, 2), number(run?.lastP95, 2),
+      number(run?.firstP95, 2) + (run?.firstCount.map { " (n=\($0))" } ?? ""),
+      number(run?.lastP95, 2) + (run?.lastCount.map { " (n=\($0))" } ?? ""),
       number(run.map { $0.lastP95 / $0.firstP95 }, 2),
       number(run.map { $0.lastMean / $0.firstMean }, 2),
       run?.busyFirstP95.map { busy in
@@ -680,7 +716,10 @@ struct StreamingBenchTests {
       } ?? "-",
       against,
       run?.timestamps.map(String.init) ?? "-", run?.eou.map(String.init) ?? "-",
-      run?.utterances.map { "\($0) (\(run?.softCuts ?? 0) / \(run?.hardCuts ?? 0))" } ?? "-",
+      run?.utterances.map {
+        "\($0) (\(run?.softCuts ?? 0) / \(run?.hardCuts ?? 0)"
+          + (run?.joinedFragments.map { " / \($0) joined" } ?? "") + ")"
+      } ?? "-",
       number(run?.meanUtterance, 1),
       number(downloaded.map { Double($0) / 1_000_000 }, 0), status,
     ]

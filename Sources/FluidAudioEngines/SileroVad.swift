@@ -7,7 +7,9 @@ import Foundation
 /// offline. `VadManager`'s own folder initializer goes through FluidAudio's hub loader, which
 /// looks under a `Models` subfolder, downloads what it does not find, and deletes and downloads
 /// again a folder that fails to load. This one loads the compiled model itself and hands it
-/// over, so nothing here can reach the network.
+/// over, so nothing here can reach the network. Never hand a store-installed folder to
+/// `VadManager(config:modelDirectory:)`: FluidAudio reads that repository at `main`, not the
+/// pinned commit, so it can purge the folder and download it again.
 enum SileroVad {
   /// Given to Core ML and to `VadConfig` by name, never left to a default parameter, which a
   /// FluidAudio release could change.

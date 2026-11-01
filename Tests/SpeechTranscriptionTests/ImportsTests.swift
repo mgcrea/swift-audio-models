@@ -2,10 +2,11 @@ import Foundation
 import Testing
 
 /// The types target is what an app links to talk about transcription without taking on any
-/// engine, so it may import Foundation and nothing else.
+/// engine, so it may import Foundation, and AVFoundation for the format and buffers a live
+/// session takes, and nothing else.
 @Suite("SpeechTranscription imports")
 struct ImportsTests {
-  @Test func importsFoundationOnly() throws {
+  @Test func importsFoundationAndAVFoundationOnly() throws {
     // This file is Tests/SpeechTranscriptionTests/ImportsTests.swift: three levels up is the
     // package root.
     let root = URL(fileURLWithPath: #filePath)
@@ -19,10 +20,13 @@ struct ImportsTests {
     var imports: Set<String> = []
     for file in files {
       for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n") {
-        let text = line.trimmingCharacters(in: .whitespaces)
-        if text.hasPrefix("import ") { imports.insert(text) }
+        // `@preconcurrency import X` and `@testable import X` are imports too.
+        let words = line.split(separator: " ").drop { $0.hasPrefix("@") }
+        if words.first == "import", let module = words.dropFirst().first {
+          imports.insert(String(module))
+        }
       }
     }
-    #expect(imports == ["import Foundation"])
+    #expect(imports == ["Foundation", "AVFoundation"])
   }
 }

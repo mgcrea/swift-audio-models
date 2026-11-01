@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import AudioModels
 import FluidAudio
 import Foundation
@@ -144,6 +145,71 @@ struct LiveFluidAudioTests {
     let speech = results.dropLast(2)
     #expect(speech.contains { $0.probability > 0.5 }, "\(speech.map(\.probability))")
     #expect(results.suffix(2).allSatisfy { $0.probability < 0.5 })
+  }
+
+  /// Two sentences with a pause between them, fed at the microphone's pace in 100 ms buffers,
+  /// settle as two segments in order, each reading its own sentence, and the first is shown
+  /// as a tail before it settles. No commas: `say` pauses at one long enough to cut there.
+  @Test func streamingTranscriberSettlesSpokenSentences() async throws {
+    let sentences = [
+      "The quick brown fox jumps over the lazy dog near the river bank",
+      "She sells bright yellow shells by the quiet shore every summer morning",
+    ]
+    let vadFolder = try await Self.installed(.sileroVad)
+    let parakeetFolder = try await Self.installed(.parakeetV3)
+    var samples: [Float] = []
+    for (index, sentence) in sentences.enumerated() {
+      let url = try Spoken.say(sentence, language: "en")
+      defer { try? FileManager.default.removeItem(at: url) }
+      if index > 0 { samples += [Float](repeating: 0, count: 24_000) }
+      samples += try AudioConverter().resampleAudioFile(url)
+    }
+
+    struct Fed: Sendable {
+      let transcript: LiveTranscript
+      let tails: [String]
+    }
+    let fed = try await Self.offline {
+      let transcriber = try StreamingTranscriber(
+        vad: .sileroVad, vadFolder: vadFolder, transcription: .parakeetV3,
+        transcriptionFolder: parakeetFolder)
+      try await transcriber.prepare()
+      let session = try await transcriber.start(language: "en")
+      let watcher = Task {
+        var tails: [String] = []
+        for await update in session.updates where !update.tail.isEmpty {
+          tails.append(update.tail)
+        }
+        return tails
+      }
+      var offset = 0
+      while offset < samples.count {
+        let count = min(1_600, samples.count - offset)
+        let buffer = try #require(
+          AVAudioPCMBuffer(pcmFormat: session.format, frameCapacity: AVAudioFrameCount(count)))
+        buffer.frameLength = AVAudioFrameCount(count)
+        for index in 0..<count { buffer.floatChannelData![0][index] = samples[offset + index] }
+        session.feed(buffer)
+        offset += count
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      let transcript = await session.finish()
+      return Fed(transcript: transcript, tails: await watcher.value)
+    }
+
+    let settled = fed.transcript.settled
+    #expect(settled.count == 2, "\(settled)")
+    #expect(!fed.tails.isEmpty)
+    #expect(fed.transcript.tail.isEmpty)
+    guard settled.count == 2 else { return }
+    #expect(settled[1].start >= settled[0].end)
+    for (segment, sentence) in zip(settled, sentences) {
+      let words = Set(sentence.lowercased().split(separator: " ").map(String.init))
+        .filter { $0.count > 3 }
+      let heard = segment.text.lowercased().split(whereSeparator: { !$0.isLetter })
+        .map(String.init)
+      #expect(heard.contains { words.contains($0) }, "\(segment.text)")
+    }
   }
 
   /// Straight into a folder of the user's, where FluidAudio's own tools find it.
