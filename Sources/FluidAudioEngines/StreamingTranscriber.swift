@@ -20,11 +20,11 @@ import SpeechTranscription
 public actor StreamingTranscriber {
   static let sampleRate = 16_000
 
-  private let vadFolder: URL
-  private let engine: ParakeetEngine
-  private var vad: VadManager?
-  private var warmed = false
-  private var running = false
+  private let models: LiveModels
+  private var preparation: Task<Void, any Error>?
+  /// The running session's token, nil when none runs: only its own end clears it.
+  private var current: Int?
+  private var started = 0
 
   /// `vad` is `ModelEntry.sileroVad`, installed in `vadFolder`; `transcription` is a batch
   /// Parakeet entry, normally `.parakeetV3`, installed in `transcriptionFolder`. Nothing loads
@@ -33,61 +33,117 @@ public actor StreamingTranscriber {
     throws
   {
     guard vad.id == ModelEntry.sileroVad.id else { throw FluidAudioEngineError.wrongModel(vad.id) }
-    self.vadFolder = vadFolder
-    engine = try ParakeetEngine(entry: transcription, folder: transcriptionFolder)
+    let fluid = FluidLiveModels(
+      vadFolder: vadFolder,
+      engine: try ParakeetEngine(entry: transcription, folder: transcriptionFolder))
+    models = LiveModels(
+      prepare: { try await fluid.prepare() },
+      detector: { try await fluid.detector() },
+      reader: { fluid.reader(hint: $0) })
+  }
+
+  /// On other models: the tests' fakes.
+  init(models: LiveModels) {
+    self.models = models
   }
 
   /// Loads both models and warms the engine with two 1 s reads of silence: the first reads
   /// after a load pay for Core ML's own set-up, which should not fall on the first utterance.
-  /// `start` does this itself; calling it first only moves the wait earlier.
+  /// `start` does this itself; calling it first only moves the wait earlier. Calls that overlap
+  /// share one load, and a load that failed is tried again by the next call.
   public func prepare() async throws {
-    if vad == nil {
-      vad = try await SileroVad.manager(from: vadFolder, threshold: UtteranceCutter.speechThreshold)
+    let task = preparation ?? Task { try await models.prepare() }
+    preparation = task
+    do {
+      try await task.value
+    } catch {
+      if preparation == task { preparation = nil }
+      throw error
     }
-    guard !warmed else { return }
-    try await engine.prepare()
-    let silence = [Float](repeating: 0, count: Self.sampleRate)
-    for _ in 0..<2 {
-      _ = try await engine.transcribe(
-        TranscriptionRequest(audio: .samples(silence, sampleRate: Self.sampleRate)))
-    }
-    warmed = true
   }
 
   /// A new session. `language` is the hint the batch engine takes ("fr", "en"), or nil to
   /// detect it per utterance.
   public func start(language: String?) async throws -> LiveSession {
-    guard !running else { throw FluidAudioEngineError.sessionInProgress }
-    running = true
+    guard current == nil else { throw FluidAudioEngineError.sessionInProgress }
+    started += 1
+    let token = started
+    current = token
     do {
       try await prepare()
-      guard let vad,
+      let detect = try await models.detector()
+      guard
         let format = AVAudioFormat(
           commonFormat: .pcmFormatFloat32, sampleRate: Double(Self.sampleRate), channels: 1,
           interleaved: false)
       else { throw FluidAudioEngineError.unsupportedAudioFormat }
-      let silero = SileroStream(vad: vad)
-      let engine = engine
-      let hint = language.map { LanguageCode($0) }
-      return await LivePipeline.session(
-        format: format,
-        detect: { await silero.probability(of: $0) },
-        // A read that fails settles as nothing: the session goes on, and the recording itself
-        // is the app's to keep.
-        read: { samples in
-          let request = TranscriptionRequest(
-            audio: .samples(samples, sampleRate: Self.sampleRate), languageHint: hint)
-          return (try? await engine.transcribe(request))?.text ?? ""
-        },
-        onEnd: { await self.ended() })
+      return await LivePipeline.make(
+        format: format, detect: detect, read: models.reader(language.map { LanguageCode($0) }),
+        onEnd: { await self.ended(token) }
+      ).session
     } catch {
-      running = false
+      ended(token)
       throw error
     }
   }
 
-  private func ended() {
-    running = false
+  /// A session's end, once its engine is free. A late end of an earlier session changes
+  /// nothing.
+  private func ended(_ token: Int) {
+    if current == token { current = nil }
+  }
+}
+
+/// What a live session runs on: a load, a speech detector per session, and a reader for a
+/// language. The transcriber's are FluidAudio's; tests hand it fakes.
+struct LiveModels: Sendable {
+  let prepare: @Sendable () async throws -> Void
+  let detector: @Sendable () async throws -> LivePipeline.Detect
+  let reader: @Sendable (LanguageCode?) -> LivePipeline.Read
+}
+
+/// Silero and batch Parakeet from the installed folders.
+private actor FluidLiveModels {
+  private let vadFolder: URL
+  private let engine: ParakeetEngine
+  private var vad: VadManager?
+
+  init(vadFolder: URL, engine: ParakeetEngine) {
+    self.vadFolder = vadFolder
+    self.engine = engine
+  }
+
+  func prepare() async throws {
+    if vad == nil {
+      vad = try await SileroVad.manager(from: vadFolder, threshold: UtteranceCutter.speechThreshold)
+    }
+    try await engine.prepare()
+    let silence = [Float](repeating: 0, count: StreamingTranscriber.sampleRate)
+    for _ in 0..<2 {
+      _ = try await engine.transcribe(
+        TranscriptionRequest(
+          audio: .samples(silence, sampleRate: StreamingTranscriber.sampleRate)))
+    }
+  }
+
+  /// A detector with its own streaming state, for one session.
+  func detector() throws -> LivePipeline.Detect {
+    guard let vad else {
+      throw FluidAudioEngineError.notInstalled(ModelEntry.sileroVad.displayName)
+    }
+    let stream = SileroStream(vad: vad)
+    return { await stream.probability(of: $0) }
+  }
+
+  /// A read that fails settles as nothing: the session goes on, and the recording itself is
+  /// the app's to keep.
+  nonisolated func reader(hint: LanguageCode?) -> LivePipeline.Read {
+    let engine = engine
+    return { samples in
+      let request = TranscriptionRequest(
+        audio: .samples(samples, sampleRate: StreamingTranscriber.sampleRate), languageHint: hint)
+      return (try? await engine.transcribe(request))?.text ?? ""
+    }
   }
 }
 
@@ -117,9 +173,12 @@ private actor SileroStream {
 /// the open one for the tail. So the drain never waits on the engine, settles land in the order
 /// the utterances closed, and the engine never reads two things at once.
 ///
-/// `finish` waits for the drain to take every sample fed, closes what is open, waits for the
-/// reader to read everything queued and returns the transcript. `cancel` stops both: a read
-/// already running is waited for, so the engine is free when it returns, and its text dropped.
+/// The session ends once, in one stored task that `finish` and `cancel` both wait on. A `finish`
+/// waits for the drain to take every sample fed, closes what is open, waits for the reader to
+/// read everything queued and returns the transcript. A `cancel` stops both tasks, even during
+/// a `finish`: a read already running is waited for and its text dropped. Either way `onEnd`
+/// runs once, after the reader has stopped, so the engine is free when it is called, and every
+/// later `finish` or `cancel` waits for that same end.
 actor LivePipeline {
   typealias Detect = @Sendable ([Float]) async -> Float
   typealias Read = @Sendable ([Float]) async -> String
@@ -141,16 +200,22 @@ actor LivePipeline {
   private enum Phase {
     case running
     case finishing
-    case stopped
+    /// Finished, every utterance read.
+    case finished
+    case cancelled
   }
 
   private let detect: Detect
+  private let onEnd: @Sendable () async -> Void
   private let updates: AsyncStream<LiveTranscript>.Continuation
   private let jobs: AsyncStream<Job>.Continuation
   private var drain: Task<Void, Never>?
   private var reader: Task<Void, Never>?
-  private var finishing: Task<LiveTranscript, Never>?
+  /// The session's end, whichever of `finish` and `cancel` started it.
+  private var ending: Task<LiveTranscript, Never>?
   private var phase = Phase.running
+  /// Whether samples and reads still count: not once the session has ended or is cancelled.
+  private var live: Bool { phase == .running || phase == .finishing }
 
   private var cutter = UtteranceCutter()
   private var segmenter = LiveSegmenter()
@@ -169,47 +234,62 @@ actor LivePipeline {
 
   private var fed: Int { base + audio.count }
 
-  /// Builds a session and starts its two tasks.
-  static func session(
+  /// The samples held: what an utterance not yet read may need, and a partial chunk.
+  var retainedSamples: Int { audio.count + pending.count }
+
+  /// Builds a session and starts its two tasks; the pipeline is returned for tests to look
+  /// into. `onWrongFormat` is called, on the audio thread, for a buffer `feed` cannot read.
+  static func make(
     format: AVAudioFormat, detect: @escaping Detect, read: @escaping Read,
-    onEnd: @escaping @Sendable () async -> Void = {}
-  ) async -> LiveSession {
+    onEnd: @escaping @Sendable () async -> Void = {},
+    onWrongFormat: @escaping @Sendable () -> Void = {
+      assertionFailure("A live session was fed a buffer not in its format")
+    }
+  ) async -> (session: LiveSession, pipeline: LivePipeline) {
     let (input, feeder) = AsyncStream<[Float]>.makeStream()
     let (updates, publisher) = AsyncStream<LiveTranscript>.makeStream(
       bufferingPolicy: .bufferingNewest(1))
     let (jobs, queue) = AsyncStream<Job>.makeStream()
-    let pipeline = LivePipeline(detect: detect, updates: publisher, jobs: queue)
+    let pipeline = LivePipeline(detect: detect, onEnd: onEnd, updates: publisher, jobs: queue)
     await pipeline.begin(input: input, jobs: jobs, read: read)
     let sampleRate = format.sampleRate
-    return LiveSession(
+    let session = LiveSession(
       format: format,
       // The audio thread: a copy and a yield, never a wait.
       feed: { buffer in
-        guard buffer.format.sampleRate == sampleRate,
-          buffer.format.commonFormat == .pcmFormatFloat32,
-          let channel = buffer.floatChannelData?[0], buffer.frameLength > 0
-        else { return }
+        guard buffer.frameLength > 0 else { return }
+        let given = buffer.format
+        guard given.sampleRate == sampleRate, given.commonFormat == .pcmFormatFloat32,
+          given.channelCount == 1 || !given.isInterleaved,
+          let channel = buffer.floatChannelData?[0]
+        else {
+          // Read as silence of the same length, so every later time still lines up with the
+          // app's recording of the same buffers.
+          onWrongFormat()
+          let frames = Double(buffer.frameLength) * sampleRate / max(given.sampleRate, 1)
+          feeder.yield([Float](repeating: 0, count: Int(frames.rounded())))
+          return
+        }
         feeder.yield(Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))))
       },
       updates: updates,
       finish: {
         feeder.finish()
-        let transcript = await pipeline.finish()
-        await onEnd()
-        return transcript
+        return await pipeline.finish()
       },
       cancel: {
         feeder.finish()
         await pipeline.cancel()
-        await onEnd()
       })
+    return (session, pipeline)
   }
 
   private init(
-    detect: @escaping Detect, updates: AsyncStream<LiveTranscript>.Continuation,
-    jobs: AsyncStream<Job>.Continuation
+    detect: @escaping Detect, onEnd: @escaping @Sendable () async -> Void,
+    updates: AsyncStream<LiveTranscript>.Continuation, jobs: AsyncStream<Job>.Continuation
   ) {
     self.detect = detect
+    self.onEnd = onEnd
     self.updates = updates
     self.jobs = jobs
   }
@@ -229,14 +309,14 @@ actor LivePipeline {
   // MARK: - The drain
 
   private func ingest(_ samples: [Float]) async {
-    guard phase != .stopped else { return }
+    guard live else { return }
     audio += samples
     pending += samples
     while pending.count >= UtteranceCutter.chunkSamples {
       let chunk = Array(pending.prefix(UtteranceCutter.chunkSamples))
       pending.removeFirst(UtteranceCutter.chunkSamples)
       let probability = await detect(chunk)
-      guard phase != .stopped else { return }
+      guard live else { return }
       apply(cutter.push(probability))
     }
     scheduleTail()
@@ -284,14 +364,14 @@ actor LivePipeline {
   /// Whether a job is still worth reading: an empty utterance or a stale tail is not.
   private func wants(_ job: Job) -> Bool {
     switch job {
-    case .settle(let samples, _): phase != .stopped && !samples.isEmpty
+    case .settle(let samples, _): live && !samples.isEmpty
     case .tail(_, let generation): phase == .running && generation == closes
     }
   }
 
   private func complete(_ job: Job, _ text: String?) {
     queued -= 1
-    guard phase != .stopped else { return }
+    guard live else { return }
     switch job {
     case .settle(_, let range):
       segmenter.settle(text ?? "", start: range.lowerBound, end: range.upperBound)
@@ -311,46 +391,56 @@ actor LivePipeline {
   // MARK: - Ending
 
   func finish() async -> LiveTranscript {
-    if let finishing { return await finishing.value }
-    guard phase == .running else { return segmenter.transcript }
-    phase = .finishing
-    let task = Task { await self.wrapUp() }
-    finishing = task
-    return await task.value
-  }
-
-  private func wrapUp() async -> LiveTranscript {
-    await drain?.value
-    guard phase == .finishing else { return segmenter.transcript }
-    if !pending.isEmpty {
-      let probability = await detect(pending)
-      guard phase == .finishing else { return segmenter.transcript }
-      apply(cutter.push(probability, count: pending.count))
-      pending = []
+    if ending == nil {
+      phase = .finishing
+      ending = Task { await self.wrapUp() }
     }
-    apply(cutter.finish(at: fed))
-    jobs.finish()
-    await reader?.value
-    guard phase == .finishing else { return segmenter.transcript }
-    phase = .stopped
-    segmenter.tail("")
-    publish()
-    updates.finish()
-    audio = []
-    return segmenter.transcript
+    return await ending!.value
   }
 
   func cancel() async {
-    guard phase != .stopped else { return }
-    phase = .stopped
-    drain?.cancel()
-    reader?.cancel()
-    jobs.finish()
-    updates.finish()
+    if live {
+      phase = .cancelled
+      drain?.cancel()
+      reader?.cancel()
+      jobs.finish()
+      updates.finish()
+    }
+    // A `finish` already running sees the cancel and ends early; it still waits for the reader.
+    if ending == nil { ending = Task { await self.end() } }
+    _ = await ending!.value
+  }
+
+  /// `finish`'s end. A `cancel` part way through cuts it short.
+  private func wrapUp() async -> LiveTranscript {
+    await drain?.value
+    if phase == .finishing, !pending.isEmpty {
+      let probability = await detect(pending)
+      if phase == .finishing { apply(cutter.push(probability, count: pending.count)) }
+    }
+    if phase == .finishing {
+      pending = []
+      apply(cutter.finish(at: fed))
+      jobs.finish()
+    }
+    await reader?.value
+    if phase == .finishing {
+      phase = .finished
+      segmenter.tail("")
+      publish()
+      updates.finish()
+    }
+    return await end()
+  }
+
+  /// Both tasks stopped, the audio let go, and `onEnd` told, once.
+  private func end() async -> LiveTranscript {
     await reader?.value
     await drain?.value
     audio = []
     pending = []
+    await onEnd()
+    return segmenter.transcript
   }
 }
 

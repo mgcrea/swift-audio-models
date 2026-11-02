@@ -22,11 +22,13 @@ struct LivePipelineTests {
     private(set) var running = 0
     private(set) var mostAtOnce = 0
     private(set) var lengths: [Int] = []
-    func begin(_ length: Int) {
-      count += 1
+    /// Returns the read's index, from 0.
+    func begin(_ length: Int) -> Int {
+      defer { count += 1 }
       running += 1
       mostAtOnce = max(mostAtOnce, running)
       lengths.append(length)
+      return count
     }
     func end() { running -= 1 }
   }
@@ -41,18 +43,30 @@ struct LivePipelineTests {
     func end() { ended = true }
   }
 
-  static func session(reads: Reads, delay: @escaping @Sendable (Int) -> Duration = { _ in .zero })
-    async -> LiveSession
-  {
-    await LivePipeline.session(
+  /// A session on the fakes. `delay` gives each read's wait from its index, from 0, and the
+  /// wait ignores cancellation, as a model's read does.
+  static func make(
+    reads: Reads, delay: @escaping @Sendable (Int) -> Duration = { _ in .zero },
+    onEnd: @escaping @Sendable () async -> Void = {},
+    onWrongFormat: @escaping @Sendable () -> Void = {}
+  ) async -> (session: LiveSession, pipeline: LivePipeline) {
+    await LivePipeline.make(
       format: format,
       detect: { $0.first ?? 0 },
       read: { samples in
-        await reads.begin(samples.count)
-        try? await Task.sleep(for: delay(samples.count))
+        let index = await reads.begin(samples.count)
+        // Detached, so cancelling the session does not cut it short: a model's read runs on.
+        await Task.detached { try? await Task.sleep(for: delay(index)) }.value
         await reads.end()
         return "\(samples.count)"
-      })
+      },
+      onEnd: onEnd, onWrongFormat: onWrongFormat)
+  }
+
+  static func session(reads: Reads, delay: @escaping @Sendable (Int) -> Duration = { _ in .zero })
+    async -> LiveSession
+  {
+    await make(reads: reads, delay: delay).session
   }
 
   static func audio(_ probabilities: [Float]) -> [Float] {
@@ -85,12 +99,13 @@ struct LivePipelineTests {
   static let speech = [Float](repeating: 0.9, count: 12)
   static let pause = [Float](repeating: 0.1, count: 4)
 
-  /// Three utterances, read slowest first, settle in the order they were spoken, each over its
-  /// own samples, and the reader never runs two reads at once.
+  /// Three utterances settle in the order they were spoken, each over its own samples, though
+  /// every read is slower than the next: the first takes 150 ms, the next 100, then 50. Reads
+  /// run one at a time, so a slow first read holds the others back rather than being passed.
   @Test func closesSettleInOrder() async {
     let reads = Reads()
-    let session = await Self.session(reads: reads) { length in
-      .milliseconds(max(0, 60 - length / 1_000))
+    let session = await Self.session(reads: reads) { index in
+      .milliseconds(max(0, 150 - 50 * index))
     }
     let probabilities =
       Self.speech + Self.pause + Self.speech + Self.speech + Self.pause
@@ -172,17 +187,85 @@ struct LivePipelineTests {
     #expect(await session.finish() == first)
   }
 
-  /// A buffer at another rate is dropped, not read as 16 kHz.
-  @Test func aBufferInAnotherFormatIsDropped() async {
-    let session = await Self.session(reads: Reads())
+  /// A buffer at another rate is not read as 16 kHz: it reads as silence of the same length,
+  /// so the speech after it keeps its place in time. 16,384 frames at 32 kHz are two chunks.
+  @Test func aBufferInAnotherFormatKeepsItsTime() async {
+    let wrong = Counter()
+    let session = await Self.make(reads: Reads(), onWrongFormat: { wrong.add() }).session
     let other = AVAudioFormat(
-      commonFormat: .pcmFormatFloat32, sampleRate: 44_100, channels: 1, interleaved: false)!
-    let buffer = AVAudioPCMBuffer(pcmFormat: other, frameCapacity: 44_100)!
-    buffer.frameLength = 44_100
-    for index in 0..<44_100 { buffer.floatChannelData![0][index] = 0.9 }
+      commonFormat: .pcmFormatFloat32, sampleRate: 32_000, channels: 1, interleaved: false)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: other, frameCapacity: 16_384)!
+    buffer.frameLength = 16_384
+    for index in 0..<16_384 { buffer.floatChannelData![0][index] = 0.9 }
     session.feed(buffer)
-    #expect(await session.finish() == LiveTranscript())
+    await Self.feed(Self.audio(Self.speech + Self.pause), to: session)
+    let transcript = await session.finish()
+    #expect(wrong.value == 1)
+    #expect(transcript.settled.map(\.start) == [Double(2 * Self.chunk - 1_600) / 16_000])
   }
+
+  /// A cancel and then a finish while a slow read runs: both wait for the read, and the end is
+  /// reported once, after it.
+  @Test func aSessionEndsOnceAfterItsLastRead() async {
+    let reads = Reads()
+    let ends = Ends()
+    let session = await Self.make(
+      reads: reads, delay: { _ in .milliseconds(300) },
+      onEnd: { await ends.end(readsRunning: await reads.running) }
+    ).session
+    await Self.feed(Self.audio(Self.speech + Self.pause), to: session)
+    #expect(await Self.eventually { await reads.running == 1 })
+    let cancelling = Task { await session.cancel() }
+    try? await Task.sleep(for: .milliseconds(30))
+    _ = await session.finish()
+    #expect(await reads.running == 0)
+    await cancelling.value
+    await session.cancel()
+    #expect(await ends.count == 1)
+    #expect(await ends.readsRunning == [0])
+  }
+
+  /// A minute of speech and pauses, a 20 s run of speech among them: what the pipeline holds
+  /// stays under 25 s, the open utterance and the 10 s it lets go of at a time.
+  @Test func theAudioHeldStaysBounded() async {
+    let (session, pipeline) = await Self.make(reads: Reads())
+    let seconds = { (count: Double, probability: Float) in
+      [Float](repeating: probability, count: Int(count * 16_000 / Double(Self.chunk)))
+    }
+    var probabilities = seconds(20, 0.9) + seconds(2, 0.1)
+    for _ in 0..<3 { probabilities += seconds(8, 0.9) + seconds(2, 0.1) }
+    probabilities += seconds(8, 0.1)
+    let samples = Self.audio(probabilities)
+    var most = 0
+    var offset = 0
+    while offset < samples.count {
+      let next = min(offset + 16_000, samples.count)
+      await Self.feed(Array(samples[offset..<next]), to: session, pause: .milliseconds(1))
+      most = max(most, await pipeline.retainedSamples)
+      offset = next
+    }
+    _ = await session.finish()
+    #expect(most > 8 * 16_000)
+    #expect(most < 25 * 16_000)
+  }
+}
+
+/// The ends a session reported, and how many reads were running at each.
+actor Ends {
+  private(set) var count = 0
+  private(set) var readsRunning: [Int] = []
+  func end(readsRunning running: Int) {
+    count += 1
+    readsRunning.append(running)
+  }
+}
+
+/// A count the audio thread can bump.
+final class Counter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  var value: Int { lock.withLock { count } }
+  func add() { lock.withLock { count += 1 } }
 }
 
 /// What the transcriber refuses before it loads anything.
@@ -201,6 +284,54 @@ struct StreamingTranscriberTests {
         vad: .sileroVad, vadFolder: temp.url, transcription: .pyannoteDiarizer,
         transcriptionFolder: temp.url)
     }
+  }
+
+  /// Models that load in 50 ms, counting loads, read a chunk's first sample as its speech
+  /// probability, and answer each read with its length.
+  actor Loads {
+    private(set) var count = 0
+    func load() async {
+      count += 1
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+  }
+
+  static func fakes(_ loads: Loads) -> LiveModels {
+    LiveModels(
+      prepare: { await loads.load() },
+      detector: { { $0.first ?? 0 } },
+      reader: { _ in { "\($0.count)" } })
+  }
+
+  /// Session A finished, B started, then a late `cancel` of A: B is still the session in
+  /// progress, so another `start` is refused until B ends.
+  @Test func aLateEndOfAnEarlierSessionDoesNotFreeTheEngine() async throws {
+    let transcriber = StreamingTranscriber(models: Self.fakes(Loads()))
+    let first = try await transcriber.start(language: nil)
+    await LivePipelineTests.feed(
+      LivePipelineTests.audio(LivePipelineTests.speech + LivePipelineTests.pause), to: first)
+    #expect(await first.finish().settled.count == 1)
+    let second = try await transcriber.start(language: "fr")
+    await first.cancel()
+    _ = await first.finish()
+    await #expect(throws: FluidAudioEngineError.sessionInProgress) {
+      _ = try await transcriber.start(language: nil)
+    }
+    await second.cancel()
+    let third = try await transcriber.start(language: nil)
+    await third.cancel()
+  }
+
+  /// Overlapping calls, the app's `prepare` and `start`'s own among them, share one load.
+  @Test func overlappingPreparesLoadOnce() async throws {
+    let loads = Loads()
+    let transcriber = StreamingTranscriber(models: Self.fakes(loads))
+    async let one: Void = transcriber.prepare()
+    async let two: Void = transcriber.prepare()
+    async let session = transcriber.start(language: nil)
+    _ = try await (one, two)
+    await try session.cancel()
+    #expect(await loads.count == 1)
   }
 
   /// Nothing installed: `start` says so, downloads nothing, and a failed start does not count
