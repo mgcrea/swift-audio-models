@@ -75,15 +75,53 @@ struct UtteranceCutterTests {
       ])
   }
 
-  /// Flat speech has no quietest chunk to cut at, so it runs to the cap. 79 chunks are 20.2 s.
+  /// Flat speech, 79 chunks (20.2 s) at 0.9 like Silero's run of exact 1.0s on confident
+  /// speech: every chunk ties, so the cut falls at the first chunk of the window, chunk 35,
+  /// 9.09 s in, as round 3 measured. The rest closes at the pause, and nothing passes 15 s.
   @Test func nothingRunsPastTheCap() {
     let probabilities =
       [Float](repeating: 0.9, count: 79) + [Float](repeating: 0.1, count: 4)
-    let ranges = Self.closed(Self.cut(probabilities))
-    #expect(ranges.first == 0..<240_000)
-    #expect(ranges.count == 2)
-    #expect(ranges.allSatisfy { $0.count <= 240_000 })
-    #expect(ranges.last == 240_000..<(79 * Self.chunk + Self.padding))
+    let cut = 36 * Self.chunk - Self.chunk / 2
+    let events = Self.cut(probabilities)
+    #expect(events.map(\.chunk) == [0, 46, 46, 80])
+    #expect(
+      events.map(\.event) == [
+        .opened(0), .closed(0..<cut), .opened(cut), .closed(cut..<(79 * Self.chunk + Self.padding)),
+      ])
+    #expect((9 * 16_000..<12 * 16_000).contains(cut))
+    #expect(Self.closed(events).allSatisfy { $0.count <= UtteranceCutter.maxUtteranceSamples })
+  }
+
+  /// No path reaches the cap: the soft cut fires once an utterance reaches 12 s, a held cut
+  /// waits a second at most, and a joined remainder adds under 0.3 s. Over long random runs,
+  /// flat ones included, no cut is the cap's and no utterance passes 15 s.
+  @Test func theCapIsNeverReached() {
+    var random = SplitMix(seed: 0xCA9)
+    for _ in 0..<100 {
+      var cutter = UtteranceCutter()
+      var longest = 0
+      for _ in 0..<60 {
+        let length = Int(random.next() % 200) + 1
+        let level: Float =
+          switch random.next() % 4 {
+          case 0: 0.1
+          case 1: 1.0
+          case 2: 0.4
+          default: -1
+          }
+        for _ in 0..<length {
+          let probability = level >= 0 ? level : Float(random.next() % 1_000) / 1_000
+          for case .closed(let range) in cutter.push(probability) {
+            longest = max(longest, range.count)
+          }
+        }
+      }
+      for case .closed(let range) in cutter.finish(at: cutter.processed) {
+        longest = max(longest, range.count)
+      }
+      #expect(cutter.hardCuts == 0)
+      #expect(longest <= UtteranceCutter.maxUtteranceSamples)
+    }
   }
 
   /// The quietest chunk is the last before a pause, so a cut there would leave 0.23 s between

@@ -11,8 +11,11 @@ import Foundation
 /// 0.35 and 0.5 neither starts the clock nor stops it.
 ///
 /// An utterance that reaches 12 s is cut in the middle of its quietest chunk among those ending
-/// in the last 3 s, and what follows stays open as the next utterance. Where no chunk there is
-/// quieter than another, there is nowhere better to cut than the 15 s cap, which holds anyway.
+/// in the last 3 s, the earliest of them where several tie, and what follows stays open as the
+/// next utterance. Ties are common: Silero reads exactly 1.0 on most chunks of confident speech
+/// (74 % of FLEURS French), and a flat window is cut at its first chunk, about 9 s in, as the
+/// bench measured. So a soft cut always comes first, and the 15 s cap is a guarantee that no
+/// path reaches rather than a cut that happens.
 ///
 /// A cut is held until what follows it is known to reach 0.3 s. When the utterance ends sooner,
 /// that remainder joins the utterance before it instead of being read alone: padded to a second,
@@ -113,7 +116,8 @@ struct UtteranceCutter {
     guard let open = start else { return events }
     chunks.append((processed, probability))
 
-    // The cap first: speech that stayed flat past 12 s can dip only after 15 s, too late.
+    // Unreachable while the soft cut always fires at 12 s, and kept so that no later change
+    // to it can let an utterance outgrow v3's window.
     if held == nil, processed - open >= Self.maxUtteranceSamples {
       let cut = open + Self.maxUtteranceSamples
       held = HeldCut(range: open..<cut, capped: true, madeAt: processed)
@@ -123,10 +127,8 @@ struct UtteranceCutter {
       let window = chunks.filter {
         $0.end > processed - Self.softCutWindowSamples && $0.end - Self.chunkSamples >= open
       }
-      if let quietest = window.min(by: { $0.probability < $1.probability }),
-        let loudest = window.max(by: { $0.probability < $1.probability }),
-        quietest.probability < loudest.probability
-      {
+      // `min(by:)` keeps the first of equal minima: the earliest chunk of a flat window.
+      if let quietest = window.min(by: { $0.probability < $1.probability }) {
         let cut = quietest.end - Self.chunkSamples / 2
         if cut > open {
           held = HeldCut(range: open..<cut, capped: false, madeAt: processed)
