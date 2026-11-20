@@ -212,6 +212,89 @@ struct LiveFluidAudioTests {
     }
   }
 
+  static func cosine(_ a: [Float], _ b: [Float]) -> Float {
+    let dot = zip(a, b).map(*).reduce(0, +)
+    let norms = sqrt(a.map { $0 * $0 }.reduce(0, +)) * sqrt(b.map { $0 * $0 }.reduce(0, +))
+    return norms > 0 ? dot / norms : 0
+  }
+
+  /// pyannote's turns and centroids for the two-speaker file, and the file's 16 kHz samples.
+  static func pyannoteReference() async throws
+    -> (folder: URL, output: DiarizationOutput, samples: [Float])
+  {
+    let folder = try await installed(.pyannoteDiarizer)
+    let url = try Spoken.twoSpeakers()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let output = try await offline {
+      let engine = try FluidDiarizerEngine(entry: .pyannoteDiarizer, folder: folder)
+      try await engine.prepare()
+      return try await engine.diarize(DiarizationRequest(audio: .file(url)))
+    }
+    return (folder, output, try AudioConverter().resampleAudioFile(url))
+  }
+
+  /// The copy of `embedSpan` holds to its source: over pyannote's own turns it lands on
+  /// pyannote's own centroids, each speaker closer to their own than to the other's.
+  @Test func spanVoicesLandOnPyannotesOwnCentroids() async throws {
+    let (folder, output, samples) = try await Self.pyannoteReference()
+    let embedder = try await Self.offline {
+      try SpanVoiceEmbedder(models: try await OfflineDiarizerModels.load(from: folder))
+    }
+    let voices = embedder.voices(samples, spans: SoloSpans.spans(in: output.turns))
+    #expect(Set(voices.keys) == Set(output.speakerCentroids.keys), "\(voices.keys)")
+    for (key, voice) in voices {
+      let centroid = try #require(output.speakerCentroids[key])
+      #expect(voice.count == centroid.count)
+      let own = Self.cosine(voice, centroid)
+      for (other, otherCentroid) in output.speakerCentroids where other != key {
+        let cross = Self.cosine(voice, otherCentroid)
+        #expect(own > cross + 0.2, "\(key): own \(own), \(other) \(cross)")
+      }
+      #expect(own > 0.8, "\(key): \(own)")
+    }
+  }
+
+  /// Nemotron's voices are pyannote's voices: each matches one pyannote speaker above
+  /// Cadence's suggestion line, and not the other.
+  @Test func nemotronVoicesMatchPyannotesSpeakers() async throws {
+    let (pyannoteFolder, reference, _) = try await Self.pyannoteReference()
+    let folder = try await Self.installed(.nemotron3Diarizer)
+    let url = try Spoken.twoSpeakers()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let output = try await Self.offline {
+      let engine = try NemotronDiarizerEngine(
+        entry: .nemotron3Diarizer, folder: folder, voiceFolder: pyannoteFolder)
+      try await engine.prepare()
+      return try await engine.diarize(DiarizationRequest(audio: .file(url)))
+    }
+    #expect(output.speakerCentroids.count == 2, "\(output.speakerCentroids.keys)")
+
+    var matched: Set<String> = []
+    for (key, voice) in output.speakerCentroids {
+      let ranked = reference.speakerCentroids
+        .map { (key: $0.key, similarity: Self.cosine(voice, $0.value)) }
+        .sorted { $0.similarity > $1.similarity }
+      let best = try #require(ranked.first)
+      #expect(best.similarity > 0.6, "\(key): \(ranked)")
+      if ranked.count > 1 { #expect(ranked[1].similarity < 0.35, "\(key): \(ranked)") }
+      matched.insert(best.key)
+    }
+    #expect(matched.count == 2, "both Nemotron speakers matched one pyannote speaker")
+  }
+
+  /// Without pyannote's folder Nemotron diarizes as before, with no voices.
+  @Test func nemotronWithoutPyannoteHasNoVoices() async throws {
+    let folder = try await Self.installed(.nemotron3Diarizer)
+    let url = try Spoken.twoSpeakers()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let output = try await Self.offline {
+      let engine = try NemotronDiarizerEngine(entry: .nemotron3Diarizer, folder: folder)
+      return try await engine.diarize(DiarizationRequest(audio: .file(url)))
+    }
+    #expect(!output.turns.isEmpty)
+    #expect(output.speakerCentroids.isEmpty)
+  }
+
   /// Straight into a folder of the user's, where FluidAudio's own tools find it.
   @Test func aUserFolderInstallsInFluidAudiosLayout() async throws {
     let temp = TempDir()

@@ -10,7 +10,10 @@ import SpeechTranscription
 ///
 /// What it gives up against pyannote:
 ///
-/// - `speakerCentroids` is always empty. The model has no speaker embeddings.
+/// - The model has no speaker embeddings. Given pyannote's folder (`voiceFolder`), the engine
+///   measures each speaker's voice itself with pyannote's embedding model, over the spans where
+///   they talk alone (`SoloSpans`), so `speakerCentroids` are in the space pyannote's are.
+///   Without it, or for a speaker who never talks alone for a second, there is none.
 /// - `speakerCount` is ignored. The model has eight fixed output slots and no clustering step
 ///   for a hint to constrain; a recording with more than eight voices loses the rest.
 /// - Its download is 200 MB against pyannote's 22 MB.
@@ -26,10 +29,17 @@ public actor NemotronDiarizerEngine: DiarizationEngine {
   private let entry: ModelEntry
   private let config: Nemotron3Config
   private let folder: URL
+  private let voiceFolder: URL?
   private var diarizer: Nemotron3Diarizer?
+  private var embedder: SpanVoiceEmbedder?
+  private var embedderFailed = false
 
-  /// `folder` is the installed folder, a FluidAudio models root.
-  public init(entry: ModelEntry, folder: URL, descriptor: EngineDescriptor? = nil) throws {
+  /// `folder` is the installed folder, a FluidAudio models root. `voiceFolder` is where
+  /// `ModelEntry.pyannoteDiarizer` is installed, if it is: its embedding model measures the
+  /// speakers' voices.
+  public init(
+    entry: ModelEntry, folder: URL, voiceFolder: URL? = nil, descriptor: EngineDescriptor? = nil
+  ) throws {
     guard case .nemotron(let config)? = FluidAudioModel.of(entry) else {
       throw FluidAudioEngineError.wrongModel(entry.id)
     }
@@ -37,6 +47,7 @@ public actor NemotronDiarizerEngine: DiarizationEngine {
     self.entry = entry
     self.config = config
     self.folder = folder
+    self.voiceFolder = voiceFolder
   }
 
   public func prepare() async throws {
@@ -53,19 +64,50 @@ public actor NemotronDiarizerEngine: DiarizationEngine {
       probabilities: probabilities, frameCount: frameCount,
       numSpeakers: config.numSpeakers, frameSeconds: config.outputFrameSeconds
     )
+    let turns = segments.map {
+      DiarizedTurn(
+        speakerKey: "S\($0.speakerIndex + 1)",
+        start: TimeInterval($0.startSeconds),
+        end: TimeInterval($0.endSeconds)
+      )
+    }
+    // A cancelled job has no use for up to 160 more predictions.
+    let voices =
+      Task.isCancelled
+      ? [:] : await voiceEmbedder()?.voices(samples, spans: SoloSpans.spans(in: turns)) ?? [:]
     request.progress(1)
 
     return DiarizationOutput(
-      turns: segments.map {
-        DiarizedTurn(
-          speakerKey: "S\($0.speakerIndex + 1)",
-          start: TimeInterval($0.startSeconds),
-          end: TimeInterval($0.endSeconds)
-        )
-      },
+      turns: turns,
+      speakerCentroids: voices,
       processingTime: Date().timeIntervalSince(started),
       descriptor: descriptor
     )
+  }
+
+  /// pyannote's embedding model, loaded on first use, or nil when there is no `voiceFolder`
+  /// or it fails to load. Never a reason to fail the diarization: the turns are the job, and
+  /// the voices are what the speaker library can do with them on top.
+  ///
+  /// A folder that is not complete is asked about again on the next file, since that check
+  /// reads only the disk and pyannote may have been downloaded since. A load that fails on a
+  /// complete folder is not retried by this engine: FluidAudio's loader answers a folder that
+  /// will not load by deleting it and downloading it again, and doing that inside every
+  /// Nemotron job, unseen, is worse than a library without these voices. A new engine, at the
+  /// next launch or on another folder, tries again.
+  private func voiceEmbedder() async -> SpanVoiceEmbedder? {
+    if let embedder { return embedder }
+    guard !embedderFailed, let voiceFolder,
+      FluidAudioFolder.isInstalled(.pyannoteDiarizer, in: voiceFolder)
+    else { return nil }
+    guard let models = try? await OfflineDiarizerModels.load(from: voiceFolder),
+      let embedder = try? SpanVoiceEmbedder(models: models)
+    else {
+      embedderFailed = true
+      return nil
+    }
+    self.embedder = embedder
+    return embedder
   }
 
   /// The diarizer, loaded on first use. `loadFromHuggingFace` is the only loader that reads
