@@ -100,12 +100,11 @@ public actor NemotronDiarizerEngine: DiarizationEngine {
     guard !embedderFailed, let voiceFolder,
       FluidAudioFolder.isInstalled(.pyannoteDiarizer, in: voiceFolder)
     else { return nil }
-    guard let models = try? await OfflineDiarizerModels.load(from: voiceFolder),
-      let embedder = try? SpanVoiceEmbedder(models: models)
-    else {
+    guard let models = try? await OfflineDiarizerModels.load(from: voiceFolder) else {
       embedderFailed = true
       return nil
     }
+    let embedder = SpanVoiceEmbedder(models: models)
     self.embedder = embedder
     return embedder
   }

@@ -51,8 +51,4 @@ struct SoloSpansTests {
     #expect(SpanVoiceEmbedder.mean([]) == nil)
     #expect(SpanVoiceEmbedder.mean([[1], [1, 2]]) == nil)
   }
-
-  @Test func aShortSpanIsRepeatedToFillTheWindow() {
-    #expect(SpanVoiceEmbedder.tiled([1, 2, 3][...], length: 7) == [1, 2, 3, 1, 2, 3, 1])
-  }
 }

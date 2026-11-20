@@ -233,14 +233,14 @@ struct LiveFluidAudioTests {
     return (folder, output, try AudioConverter().resampleAudioFile(url))
   }
 
-  /// The copy of `embedSpan` holds to its source: over pyannote's own turns it lands on
-  /// pyannote's own centroids, each speaker closer to their own than to the other's.
+  /// FluidAudio's `embedSpans`, fed `SoloSpans`, lands on pyannote's own centroids over
+  /// pyannote's own turns, each speaker closer to their own than to the other's.
   @Test func spanVoicesLandOnPyannotesOwnCentroids() async throws {
     let (folder, output, samples) = try await Self.pyannoteReference()
     let embedder = try await Self.offline {
-      try SpanVoiceEmbedder(models: try await OfflineDiarizerModels.load(from: folder))
+      SpanVoiceEmbedder(models: try await OfflineDiarizerModels.load(from: folder))
     }
-    let voices = embedder.voices(samples, spans: SoloSpans.spans(in: output.turns))
+    let voices = await embedder.voices(samples, spans: SoloSpans.spans(in: output.turns))
     #expect(Set(voices.keys) == Set(output.speakerCentroids.keys), "\(voices.keys)")
     for (key, voice) in voices {
       let centroid = try #require(output.speakerCentroids[key])
