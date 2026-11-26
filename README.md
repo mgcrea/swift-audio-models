@@ -85,3 +85,8 @@ every speech model comes to about 2.8 GB, installed under
 how to add one.
 
 Releases are tagged `x.y.z`; the apps pin `.upToNextMinor(from:)`.
+
+0.5.0 added `ModelStep.speak`, which breaks every exhaustive `switch` over `ModelStep`: an app
+moving past 0.4.x adds the case (Pochette's `Models/ModelCopy.swift`, Pupitre's
+`Models/ModelStep+Copy.swift`; Pupitre's Models pane also lists every step, with no filter for
+steps that have no entries).

@@ -25,3 +25,18 @@ speaks: the text tokenizer's ids are identical on a French and English corpus, t
 tokenizer's codes are identical, the x-vector's cosine is 1.0, the decoder is 122 dB from
 Python's, and Python's greedy run replays within bfloat16 rounding. On an M5 Max a release
 build speaks 4 s of French in 1.4 s, peaking at 5.1 GB.
+
+**Known gaps** (the 0.5.0 review, 2026-10-14; none fixed yet):
+
+- Cancellation is checked in the generation loop only, not before the reference is encoded, between
+  decode chunks or after decoding: a 30 s reference can take over a second to stop in a debug
+  build, and a cancel during decoding still returns audio.
+- An utterance that ends on its first token comes back as empty audio, not an error.
+- The reference is read twice (hashed, then decoded), so a file rewritten between the two reads
+  can cache the new take's codes under the old take's hash.
+- The 1 to 30 s check runs after the whole file is decoded; an hour-long file is decoded before
+  it is refused.
+- `MonoAudio` trusts `AVAudioFile.length`, which VBR MP3 and ADTS AAC only estimate: a short
+  read throws `.unreadable` on a valid file (M4A is exact; MP3 unverified).
+- Decoding more than 300 codes (the chunked path) is never exercised by a test.
+- `NOTICE.txt` names Mimi's moshi lineage without moshi's own MIT notice ("Copyright (c) Kyutai").
