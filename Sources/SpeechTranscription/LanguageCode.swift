@@ -40,6 +40,11 @@ public struct LanguageCode: Sendable, Hashable, Codable, Comparable, CustomStrin
     "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
   ]
 
+  /// The 14 languages Cohere Transcribe 2.0 and 2.0 Nano were trained on.
+  public static let cohereTranscribe2: Set<LanguageCode> = [
+    "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+  ]
+
   /// The 100 languages Whisper large-v3 was trained on: v2's 99 plus Cantonese.
   ///
   /// Transcribed from `Constants.languages` in WhisperKit, which maps 112 English names onto

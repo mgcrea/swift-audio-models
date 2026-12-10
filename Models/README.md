@@ -5,7 +5,7 @@ One folder per model converted for these apps and published on Hugging Face as
 2026-09-26 for Pupitre, kept under that name because shipped builds pin commits in it).
 Third-party models that already exist in a usable form are not re-hosted: the entry points at
 their own repo, pinned to a commit, and a folder here says where it came from and how it was
-checked (`basic-pitch`, `qwen3-tts`). Models an SDK downloads itself (FluidAudio's and
+checked (`basic-pitch`, `qwen3-tts`, `cohere-transcribe-2`). Models an SDK downloads itself (FluidAudio's and
 WhisperKit's) have no folder here: their entries pin the SDK's own repositories (step 5 below).
 
 | Folder | Entry | Pinned commit |

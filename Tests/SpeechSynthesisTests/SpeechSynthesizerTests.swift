@@ -1,5 +1,6 @@
 import AudioModels
 import Foundation
+import MLXSupport
 import Testing
 
 @testable import SpeechSynthesis
@@ -27,7 +28,7 @@ struct SpeechSynthesizerTests {
   /// or a load beside another's `speak`, must never run MLX on two tasks at once (#461).
   @Test func mlxWorkRunsOnTheSharedQueue() async throws {
     let onQueue = try await SpeechSynthesizer.onQueue {
-      dispatchPrecondition(condition: .onQueue(SpeechSynthesizer.queue))
+      dispatchPrecondition(condition: .onQueue(MLXQueue.queue))
       return true
     }
     #expect(onQueue)

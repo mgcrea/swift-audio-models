@@ -2,19 +2,17 @@ import AudioModels
 import CryptoKit
 import Foundation
 @preconcurrency import MLX
+import MLXSupport
 
 /// Text to speech in the voice of a reference clip, with Qwen3-TTS 0.6B Base on MLX
 /// (`ModelEntry.qwen3TTS06BBase8bit`).
 ///
-/// An actor on one serial queue shared by every instance: every MLX operation, the load
-/// included, runs there, one at a time in the process and off Swift's cooperative pool.
-/// mlx-swift 0.31.6 can deadlock a compiled function against `eval` when two tasks run MLX at
-/// once (#461), so a queue per instance would not do: two synthesizers, or one loading beside
-/// another's `speak`, would run MLX at once.
+/// An actor on `MLXQueue`, the serial queue every MLX product here shares: every MLX
+/// operation, the load included, runs there, one at a time in the process and off Swift's
+/// cooperative pool (mlx-swift #461, see `MLXQueue`).
 public actor SpeechSynthesizer {
-  static let queue = DispatchSerialQueue(label: "SpeechSynthesis.SpeechSynthesizer")
   public nonisolated var unownedExecutor: UnownedSerialExecutor {
-    Self.queue.asUnownedSerialExecutor()
+    MLXQueue.queue.asUnownedSerialExecutor()
   }
 
   private let model: Qwen3TTSModel
@@ -32,13 +30,7 @@ public actor SpeechSynthesizer {
 
   /// Runs `work` on the shared queue, for MLX work that happens before an instance exists.
   static func onQueue<T>(_ work: @escaping @Sendable () throws -> sending T) async throws -> T {
-    try await withCheckedThrowingContinuation { continuation in
-      queue.async {
-        do { continuation.resume(returning: try work()) } catch {
-          continuation.resume(throwing: error)
-        }
-      }
-    }
+    try await MLXQueue.run(work)
   }
 
   /// `text` in `voice`'s voice, 24 kHz. `seed` makes the sampling repeatable; nil draws a new

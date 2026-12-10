@@ -22,9 +22,17 @@ import PackageDescription
 // mlx-audio-swift (MIT) and corrected against Python mlx-audio, with the entry pinning its
 // checkpoint. mlx-swift only: no tokenizer or Hugging Face package.
 //
+// `MLXTranscription` is speech to text on MLX: Cohere Transcribe 2 Nano (Cohere, Apache 2.0
+// weights), vendored from mlx-audio-swift (MIT) with its own SentencePiece tokenizer checked
+// against Hugging Face `tokenizers`, the entry pinning nativ-community's 8-bit checkpoint, and
+// the `SpeechTranscription` engine that runs it from an installed folder. mlx-swift only, like
+// SpeechSynthesis: mlx-audio-swift itself needs mlx-swift 0.33 and brings swift-transformers
+// and the Hugging Face client.
+//
 // `SpeechTranscription` is speech to text behind one protocol: the engine contract and the
 // types around it, Foundation only but for the AVFoundation format and buffers a live session
-// takes, so an app can talk about transcription without linking an engine.
+// takes and NaturalLanguage to read a transcript's language, so an app can talk about
+// transcription without linking an engine.
 //
 // `AppleSpeech` is Apple's on-device speech recognition as an engine for it: nothing downloads
 // but each language's assets, which macOS installs on first use and shares with every app.
@@ -67,6 +75,7 @@ let package = Package(
     .library(name: "SpeechTranscription", targets: ["SpeechTranscription"]),
     .library(name: "AppleSpeech", targets: ["AppleSpeech"]),
     .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
+    .library(name: "MLXTranscription", targets: ["MLXTranscription"]),
     .library(name: "FluidAudioEngines", targets: ["FluidAudioEngines"]),
     .library(name: "WhisperKitEngines", targets: ["WhisperKitEngines"]),
   ],
@@ -98,6 +107,16 @@ let package = Package(
       ],
       resources: [.copy("Resources/NOTICE.txt")]),
     .target(
+      name: "MLXTranscription",
+      dependencies: [
+        "AudioModels", "SpeechTranscription", "MLXSupport",
+        .product(name: "MLX", package: "mlx-swift"), .product(name: "MLXNN", package: "mlx-swift"),
+        .product(name: "MLXFast", package: "mlx-swift"),
+        .product(name: "MLXRandom", package: "mlx-swift"),
+        .product(name: "MLXFFT", package: "mlx-swift"),
+      ],
+      resources: [.copy("Resources/NOTICE.txt")]),
+    .target(
       name: "FluidAudioEngines",
       dependencies: [
         "AudioModels", "SpeechTranscription", .product(name: "FluidAudio", package: "FluidAudio"),
@@ -119,6 +138,10 @@ let package = Package(
       name: "AppleSpeechTests", dependencies: ["AppleSpeech", "SpeechTranscription"]),
     .testTarget(
       name: "SpeechSynthesisTests", dependencies: ["AudioModels", "MLXSupport", "SpeechSynthesis"],
+      resources: [.copy("Fixtures")]),
+    .testTarget(
+      name: "MLXTranscriptionTests",
+      dependencies: ["AudioModels", "MLXTranscription", "SpeechTranscription"],
       resources: [.copy("Fixtures")]),
     .testTarget(
       name: "FluidAudioEnginesTests",

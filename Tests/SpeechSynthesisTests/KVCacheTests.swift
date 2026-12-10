@@ -1,4 +1,5 @@
 import MLX
+import MLXSupport
 import Testing
 
 @testable import SpeechSynthesis

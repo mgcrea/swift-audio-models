@@ -22,3 +22,9 @@ Tests/SpeechSynthesisTests/Fixtures/python/** binary
 # Its live suite's: Python's codes, x-vector, decoded audio and greedy logits for a clip `say`
 # speaks, 4 MB read only with AUDIO_MODELS_LIVE=1.
 Tests/SpeechSynthesisTests/Fixtures/live/* filter=lfs diff=lfs merge=lfs -text
+
+# MLXTranscription's offline fixtures, read by every `swift test`, so not LFS: the Cohere
+# checkpoint's three small files (1.8 MB), byte for byte as the entry pins them, and what
+# Hugging Face `tokenizers` made of them. Binary, so no text rule touches a byte the tests check.
+Tests/MLXTranscriptionTests/Fixtures/checkpoint/** binary
+Tests/MLXTranscriptionTests/Fixtures/python/** binary

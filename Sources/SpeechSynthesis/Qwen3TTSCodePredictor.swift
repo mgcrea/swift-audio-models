@@ -4,6 +4,7 @@
 
 import Foundation
 @preconcurrency import MLX
+import MLXSupport
 import MLXNN
 
 // MARK: - Code Predictor Attention

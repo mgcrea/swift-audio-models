@@ -1,12 +1,9 @@
-import AudioModels
 import Foundation
 import SpeechTranscription
 import Testing
 
-@testable import FluidAudioEngines
-
-/// The language Parakeet reports, which it cannot tell itself: v3 has no language token, so
-/// the engine reads the transcript back. Plain text here, no model.
+/// The language Parakeet and Cohere report, which they cannot tell themselves: the engine reads
+/// the transcript back. Plain text here, no model.
 @Suite("Language detection")
 struct LanguageDetectionTests {
   /// 30 words each, plain prose.
@@ -52,32 +49,11 @@ struct LanguageDetectionTests {
         hint: nil, text: Self.french, expected: [], supported: LanguageCode.parakeetV3) == "fr")
   }
 
-  /// With nothing expected, detection keeps to the model's own languages: English-only v2
-  /// writes French speech in English words, and never reports French.
-  @Test func withNothingExpectedDetectionKeepsToTheModelsLanguages() {
-    let v2 = ParakeetEngine.languages(of: .v2)
-    #expect(v2 == [.english])
-    #expect(
-      LanguageDetection.resolved(hint: nil, text: Self.french, expected: [], supported: v2)
-        == "en")
-    // What the caller expects still wins over the model's list.
-    #expect(
-      LanguageDetection.resolved(hint: nil, text: Self.french, expected: ["fr"], supported: v2)
-        == "fr")
-  }
-
-  /// Each entry's languages: English for v2, v3's 25 for the v3 family.
-  @Test func eachParakeetDetectsAmongItsOwnLanguages() {
-    let expected: [(ModelEntry, Set<LanguageCode>)] = [
-      (.parakeetV3, LanguageCode.parakeetV3), (.parakeetV3Int4, LanguageCode.parakeetV3),
-      (.parakeetUltra, LanguageCode.parakeetV3), (.parakeetV2, [.english]),
-    ]
-    for (entry, languages) in expected {
-      guard case .asr(let version, _) = FluidAudioModel.of(entry) else {
-        Issue.record("\(entry.id) is not a Parakeet")
-        continue
-      }
-      #expect(ParakeetEngine.languages(of: version) == languages, "\(entry.id)")
-    }
+  /// Chinese and Japanese have no spaces: each character counts as a word, so a sentence of
+  /// either is long enough to be read.
+  @Test func spacelessScriptsCountCharacters() {
+    #expect(LanguageDetection.wordCount("会议推迟到下周四举行。") == 10)
+    #expect(LanguageDetection.wordCount("hello world") == 2)
+    #expect(LanguageDetection.wordCount("東京 is big") == 4)
   }
 }

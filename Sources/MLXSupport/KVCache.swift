@@ -2,19 +2,21 @@
 
 /// One attention layer's keys and values, kept between calls so a new token attends to every
 /// one before it. Stands in for mlx-swift-lm's `KVCacheSimple`, the only cache the vendored
-/// network made, with the three members it used: `offset`, `update`, and a reset (it called
-/// `trim(offset)`). The buffer grows 256 positions at a time, as `KVCacheSimple`'s does, so
+/// networks (Qwen3-TTS, Cohere Transcribe 2) made, with the three members they used: `offset`,
+/// `update`, and a reset (Qwen3-TTS called `trim(offset)`). The buffer grows 256 positions at a time, as `KVCacheSimple`'s does, so
 /// the 28-layer talker does not copy its whole history at every token.
-final class KVCache {
+package final class KVCache {
+  package init() {}
+
   private static let step = 256
   private var keys: MLXArray?
   private var values: MLXArray?
   /// Positions filled so far: the position the next token takes.
-  private(set) var offset = 0
+  package private(set) var offset = 0
 
   /// Appends `newKeys` and `newValues`, each [batch, heads, time, headDim], and returns every
   /// position so far.
-  func update(keys newKeys: MLXArray, values newValues: MLXArray) -> (MLXArray, MLXArray) {
+  package func update(keys newKeys: MLXArray, values newValues: MLXArray) -> (MLXArray, MLXArray) {
     let previous = offset
     let count = newKeys.dim(2)
     if keys == nil || previous + count > keys!.dim(2) {
@@ -41,7 +43,7 @@ final class KVCache {
   }
 
   /// Forgets every position and keeps the buffer, for the next code group or utterance.
-  func reset() {
+  package func reset() {
     offset = 0
   }
 }
