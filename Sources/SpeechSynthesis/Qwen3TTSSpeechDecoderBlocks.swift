@@ -417,34 +417,31 @@ final class DecoderTransformer: Module {
         _outputProj.wrappedValue = Linear(config.hiddenSize, config.latentDim)
     }
 
-    func callAsFunction(
-        _ inputsEmbeds: MLXArray,
-        mask: MLXArray? = nil,
-        cache: [KVCache]? = nil
-    ) -> MLXArray {
-        let (batch, seqLen, _) = (inputsEmbeds.dim(0), inputsEmbeds.dim(1), inputsEmbeds.dim(2))
+    /// `inputsEmbeds` [batch, time, latent], the first at position `start`. Each code attends to
+    /// the `slidingWindow` codes ending at itself, as Qwen's reference decoder does on every
+    /// layer ("All layer in code2wav should be sliding attention").
+    func callAsFunction(_ inputsEmbeds: MLXArray, start: Int = 0) -> MLXArray {
+        let (batch, seqLen) = (inputsEmbeds.dim(0), inputsEmbeds.dim(1))
 
         var x = inputProj(inputsEmbeds)
 
-        let offset = cache?.first?.offset ?? 0
         let posIds = broadcast(
-            MLXArray(Int32(offset) ..< Int32(offset + seqLen)).reshaped(1, seqLen),
+            MLXArray(Int32(start) ..< Int32(start + seqLen)).reshaped(1, seqLen),
             to: [batch, seqLen]
         )
         let posEmb = rotaryEmb(x, positionIds: posIds)
 
-        var causalMask = mask
-        if causalMask == nil, seqLen > 1 {
-            let totalLen = offset + seqLen
-            var fullMask = MultiHeadAttention.createAdditiveCausalMask(totalLen).asType(x.dtype)
-            if totalLen > seqLen {
-                fullMask = fullMask[(totalLen - seqLen) ..< totalLen, 0...]
-            }
-            causalMask = fullMask
+        var causalMask: MLXArray?
+        if seqLen > 1 {
+            let query = MLXArray(Int32(0) ..< Int32(seqLen)).reshaped(seqLen, 1)
+            let key = MLXArray(Int32(0) ..< Int32(seqLen)).reshaped(1, seqLen)
+            let allowed = (key .<= query) .&& (key .> query - Int32(config.slidingWindow))
+            causalMask = MLX.where(allowed, MLXArray(Float(0)), MLXArray(-Float.infinity))
+                .asType(x.dtype)
         }
 
-        for (i, layer) in layers.enumerated() {
-            x = layer(x, positionEmbeddings: posEmb, mask: causalMask, cache: cache?[i])
+        for layer in layers {
+            x = layer(x, positionEmbeddings: posEmb, mask: causalMask, cache: nil)
         }
         return outputProj(norm(x))
     }
@@ -473,21 +470,31 @@ final class DecoderResidualUnit: Module {
 /// Upsample conv wrapper matching PyTorch key structure: block.1.conv.*
 final class DecoderBlockUpsample: Module {
     @ModuleInfo var conv: ConvTransposed1d
-    let trimRight: Int
+    let stride: Int
 
     init(inDim: Int, outDim: Int, upsampleRate: Int) {
-        let kernelSize = 2 * upsampleRate
-        _conv.wrappedValue = ConvTransposed1d(inputChannels: inDim, outputChannels: outDim, kernelSize: kernelSize, stride: upsampleRate, padding: 0)
-        self.trimRight = kernelSize - upsampleRate
+        _conv.wrappedValue = ConvTransposed1d(inputChannels: inDim, outputChannels: outDim, kernelSize: 2 * upsampleRate, stride: upsampleRate, padding: 0)
+        self.stride = upsampleRate
     }
 
+    /// The transposed convolution with its right `kernel - stride` samples cut, as one matrix
+    /// product and an overlap-add. The kernel is twice the stride, so output frame `t·s + j`
+    /// is input `t` through tap `j` plus input `t - 1` through tap `s + j`. Same sums as
+    /// `ConvTransposed1d`, whose input dilation took ~6× the output's memory on top.
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        // x: NCL → NLC for ConvTransposed1d
-        var h = conv(x.transposed(0, 2, 1)).transposed(0, 2, 1)
-        if trimRight > 0 {
-            h = h[0..., 0..., ..<(-trimRight)]
-        }
-        return h
+        // x: NCL. The weight is [out, kernel, in].
+        let (batch, length) = (x.dim(0), x.dim(2))
+        let outChannels = conv.weight.dim(0)
+        let taps = matmul(
+            x.transposed(0, 2, 1),
+            conv.weight.transposed(2, 1, 0).reshaped(-1, 2 * stride * outChannels)
+        ).reshaped(batch, length, 2 * stride, outChannels)
+        let current = taps[0..., 0..., ..<stride, 0...]
+        let previous = padded(
+            taps[0..., ..<(length - 1), stride..., 0...],
+            widths: [.init(0), .init((1, 0)), .init(0), .init(0)])
+        let frames = (current + previous).reshaped(batch, length * stride, outChannels)
+        return (frames + conv.bias!).transposed(0, 2, 1)
     }
 }
 
@@ -510,12 +517,20 @@ final class DecoderBlock: Module {
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         var h = x
+        apply(to: x) { h = $0 }
+        return h
+    }
+
+    /// Runs the block one layer at a time, handing each layer's output to `next`, which
+    /// gives back nothing: the caller keeps the running value, and may evaluate it.
+    func apply(to x: MLXArray, then next: (MLXArray) -> Void) {
+        var h = x
         for layer in block {
             if let snake = layer as? SnakeBeta { h = snake(h) }
             else if let upsample = layer as? DecoderBlockUpsample { h = upsample(h) }
             else if let resUnit = layer as? DecoderResidualUnit { h = resUnit(h) }
+            next(h)
         }
-        return h
     }
 }
 

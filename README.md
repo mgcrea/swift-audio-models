@@ -65,7 +65,12 @@ sampler against Python mlx-audio's own output (`Scripts/make_speech_synthesis_fi
 on the checkpoint's small files. Its live suite downloads the real checkpoint (2 GB, cached
 beside Demucs'), checks each stage against Python (the speech tokenizer's codes, the
 x-vector, the decoder above 60 dB, a greedy run replayed) and prints the memory and speed of
-a fixed sentence. Pull its fixtures first:
+a fixed sentence. The decoder is also checked against Qwen's own PyTorch decoder on 163 codes
+(`Scripts/make_speech_decoder_fixture.py`), past the 72-code sliding window every one of its
+layers attends through and mlx-audio ignores: with full attention it scores 14.6 dB. It
+decodes 32 codes at a time with the context that keeps it exact, so its memory stays near
+400 MB above the model whatever the length; Python's `chunked_decode` took ~5 GB on 327 codes,
+which an iPhone app does not survive. Pull its fixtures first:
 
     git lfs pull --include="Tests/SpeechSynthesisTests/Fixtures/live/*" --exclude=""
     AUDIO_MODELS_LIVE=1 swift test --filter LiveSpeechSynthesisTests

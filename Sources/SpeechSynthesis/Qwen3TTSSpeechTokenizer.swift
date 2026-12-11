@@ -87,37 +87,77 @@ final class Qwen3TTSSpeechTokenizerDecoder: Module {
     _decoder.wrappedValue = blocks
   }
 
-  /// `codes` is [batch, groups, time]; the waveform is [batch, 1, time × totalUpsample].
+  /// `codes` is [batch, groups, time]; the waveform is [batch, 1, time × totalUpsample], in
+  /// one pass. Every intermediate is alive at once, so this is for short inputs and tests;
+  /// `segmentedDecode` gives the same samples in bounded memory.
   func callAsFunction(_ codes: MLXArray) -> MLXArray {
-    var hidden = quantizer.decode(codes)
-    hidden = preConv(hidden).transposed(0, 2, 1)
-    hidden = preTransformer(hidden).transposed(0, 2, 1)
-    for layer in upsample { hidden = layer(hidden) }
+    let latent = preConv(quantizer.decode(codes)).transposed(0, 2, 1)
+    return convolutions(preTransformer(latent).transposed(0, 2, 1))
+  }
+
+  /// Everything after the transformer: upsampling and the decoder blocks, all causal, from
+  /// [batch, latent, time] to a waveform [batch, 1, time × totalUpsample] in [-1, 1].
+  /// `stepwise` evaluates after every layer and residual unit: the same arithmetic, but MLX
+  /// scheduling the whole stack as one graph kept ~4× more intermediates alive at once.
+  func convolutions(_ x: MLXArray, stepwise: Bool = false) -> MLXArray {
+    var hidden = x
+    func next(_ value: MLXArray) {
+      hidden = value
+      if stepwise { eval(hidden) }
+    }
+    for layer in upsample { next(layer(hidden)) }
     for layer in decoder {
       switch layer {
-      case let conv as DecoderInitialConv: hidden = conv(hidden)
-      case let block as DecoderBlock: hidden = block(hidden)
-      case let snake as DecoderOutputSnake: hidden = snake(hidden)
-      case let conv as DecoderOutputConv: hidden = conv(hidden)
+      case let conv as DecoderInitialConv: next(conv(hidden))
+      case let block as DecoderBlock: block.apply(to: hidden, then: next)
+      case let snake as DecoderOutputSnake: next(snake(hidden))
+      case let conv as DecoderOutputConv: next(conv(hidden))
       default: preconditionFailure("init builds only these four layer types")
       }
     }
     return clip(hidden, min: -1, max: 1)
   }
 
-  /// Python mlx-audio's `chunked_decode`: 300 codes at a time, each chunk decoded with up to
-  /// 25 codes before it as context and that context's audio dropped.
-  func chunkedDecode(_ codes: MLXArray, chunkSize: Int = 300, leftContext: Int = 25)
-    -> MLXArray
-  {
-    var chunks: [MLXArray] = []
-    var start = 0
+  /// Codes the convolutions look back over, with room to spare: their causal kernels reach
+  /// about 9.3 codes (two ConvNeXt blocks, the initial conv, the residual units and the
+  /// transposed convs' one-frame overlap, each at its own rate).
+  static let convolutionContext = 16
+
+  /// The waveform of `callAsFunction`, `segment` codes at a time, each segment evaluated and
+  /// its memory released before the next. Exact, not an approximation: each transformer
+  /// segment re-reads the `layers × (window - 1)` codes before it, everything a code can
+  /// attend to through stacked sliding windows, and each convolution segment the
+  /// `convolutionContext` codes its kernels reach. Memory follows `segment`, not the length.
+  /// (Python's `chunked_decode`, 300 codes with 25 of context, cut both short.)
+  func segmentedDecode(_ codes: MLXArray, segment: Int = 32) -> MLXArray {
     let total = codes.dim(-1)
+    let latent = preConv(quantizer.decode(codes)).transposed(0, 2, 1)  // [batch, time, latent]
+    let reach = preTransformer.config.numHiddenLayers * (preTransformer.config.slidingWindow - 1)
+    var hidden: [MLXArray] = []
+    var start = 0
     while start < total {
-      let end = min(start + chunkSize, total)
-      let context = start - leftContext > 0 ? leftContext : start
-      let wav = self(codes[0..., 0..., (start - context)..<end])
-      chunks.append(wav[0..., 0..., (context * totalUpsample)...])
+      let end = min(start + segment, total)
+      let from = max(0, start - reach)
+      let out = preTransformer(latent[0..., from..<end, 0...], start: from)
+      let kept = out[0..., (start - from)..., 0...]
+      eval(kept)
+      hidden.append(kept)
+      start = end
+    }
+    let transformed = concatenated(hidden, axis: 1).transposed(0, 2, 1)  // [batch, latent, time]
+    eval(transformed)
+    Memory.clearCache()
+
+    var chunks: [MLXArray] = []
+    start = 0
+    while start < total {
+      let end = min(start + segment, total)
+      let from = max(0, start - Self.convolutionContext)
+      let wav = convolutions(transformed[0..., 0..., from..<end], stepwise: true)[
+        0..., 0..., ((start - from) * totalUpsample)...]
+      eval(wav)
+      Memory.clearCache()
+      chunks.append(wav)
       start = end
     }
     return concatenated(chunks, axis: -1)
@@ -145,7 +185,7 @@ final class Qwen3TTSSpeechTokenizer: Module {
   /// Codes [1, time, 16] to a waveform [samples], cut to the codes whose first group is not 0,
   /// as Python mlx-audio's `decode` and its caller do.
   func decode(_ codes: MLXArray) -> MLXArray {
-    var wav = decoder.chunkedDecode(codes.transposed(0, 2, 1))[0, 0]
+    var wav = decoder.segmentedDecode(codes.transposed(0, 2, 1))[0, 0]
     let valid = Int((codes[0, 0..., 0] .> 0).sum().item(Int32.self)) * decodeUpsampleRate
     if valid > 0, valid < wav.dim(0) { wav = wav[..<valid] }
     return wav

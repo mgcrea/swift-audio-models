@@ -210,6 +210,8 @@ struct Qwen3TTSTokenizerDecoderConfig: Decodable, Sendable {
   var numSemanticQuantizers = 1
   var rmsNormEps: Float = 1e-5
   var ropeTheta: Float = 10_000
+  /// Every decoder transformer layer attends to this many codes, its own included.
+  var slidingWindow = 72
   var upsampleRates = [8, 5, 4, 3]
   var upsamplingRatios = [2, 2]
 
@@ -231,6 +233,7 @@ struct Qwen3TTSTokenizerDecoderConfig: Decodable, Sendable {
     case numSemanticQuantizers = "num_semantic_quantizers"
     case rmsNormEps = "rms_norm_eps"
     case ropeTheta = "rope_theta"
+    case slidingWindow = "sliding_window"
     case upsampleRates = "upsample_rates"
     case upsamplingRatios = "upsampling_ratios"
   }
@@ -256,6 +259,7 @@ struct Qwen3TTSTokenizerDecoderConfig: Decodable, Sendable {
     numSemanticQuantizers = try c.decode(.numSemanticQuantizers, or: numSemanticQuantizers)
     rmsNormEps = try c.decode(.rmsNormEps, or: rmsNormEps)
     ropeTheta = try c.decode(.ropeTheta, or: ropeTheta)
+    slidingWindow = try c.decode(.slidingWindow, or: slidingWindow)
     upsampleRates = try c.decode(.upsampleRates, or: upsampleRates)
     upsamplingRatios = try c.decode(.upsamplingRatios, or: upsamplingRatios)
   }

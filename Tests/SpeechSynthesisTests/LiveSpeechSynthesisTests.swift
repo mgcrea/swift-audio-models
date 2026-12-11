@@ -101,6 +101,36 @@ struct LiveSpeechSynthesisTests {
     #expect(db > 60, "\(db) dB")
   }
 
+  /// 163 codes, past the 72-code window, decoded in segments against Qwen's own PyTorch
+  /// decoder in one pass (Scripts/make_speech_decoder_fixture.py). Full attention, as
+  /// mlx-audio decodes, or segments cut short of what a code can reach, fail it.
+  @Test func theSegmentedDecoderMatchesQwensAbove60dB() async throws {
+    let model = try await Self.model.value
+    let rows = try Fixtures.json([[Int]].self, Fixtures.live.appending(path: "long-codes.json"))
+    let expected = try Fixtures.floats(Fixtures.live.appending(path: "long-decoded.f32"))
+    let codes = MLXArray(rows.flatMap { $0.map(Int32.init) }, [1, 16, rows[0].count])
+    let decoded = model.speechTokenizer.decoder.segmentedDecode(codes)[0, 0].asArray(Float.self)
+    #expect(decoded.count == expected.count)
+    let db = snr(expected, decoded)
+    print("segmented decoder: \(db) dB against Qwen's PyTorch")
+    #expect(db > 60, "\(db) dB")
+  }
+
+  /// The decoder's memory follows its segment, not the length: 163 codes (13 s) used to take
+  /// ~3 GB above the model in one pass, which killed an iPhone app outright.
+  @Test func decodingStaysWithinItsSegmentsMemory() async throws {
+    let model = try await Self.model.value
+    let rows = try Fixtures.json([[Int]].self, Fixtures.live.appending(path: "long-codes.json"))
+    let codes = MLXArray(rows.flatMap { $0.map(Int32.init) }, [1, 16, rows[0].count])
+    Memory.clearCache()
+    let before = Memory.activeMemory
+    GPU.resetPeakMemory()
+    _ = model.speechTokenizer.decoder.segmentedDecode(codes).asArray(Float.self)
+    let peak = Memory.peakMemory - before
+    print("segmented decoder: peak \(peak / 1_048_576) MB above the model")
+    #expect(peak < 600 << 20, "peak \(peak / 1_048_576) MB")
+  }
+
   /// Python's greedy run replayed through Swift: at every step and group Swift computes the
   /// logits for Python's history, then goes on with Python's pick. A free run cannot be
   /// compared: mlx-swift's Metal kernels and the wheel's round some attention sums one
