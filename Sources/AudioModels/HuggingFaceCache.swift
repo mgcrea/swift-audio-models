@@ -26,12 +26,12 @@ public struct HuggingFaceCache: Sendable {
   }
 
   /// `~/.cache/huggingface/hub` in the person's real home, also from inside a sandbox, where
-  /// `homeDirectoryForCurrentUser` is the app's container. For an open panel to start in:
+  /// `NSHomeDirectory()` is the app's container. For an open panel to start in:
   /// a sandboxed app reads it only once the person picked it.
   public static var suggestedRoot: URL {
     let home =
       getpwuid(getuid())?.pointee.pw_dir.map { String(cString: $0) }
-      ?? FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
+      ?? NSHomeDirectory()
     return URL(filePath: home, directoryHint: .isDirectory)
       .appending(path: ".cache/huggingface/hub", directoryHint: .isDirectory)
   }
