@@ -33,7 +33,10 @@ is staged, claimed and swept like any other. The engines load only from an insta
 and never download. `FluidAudioFolder` installs an entry straight into a user's own folder in
 FluidAudio's layout, for tools that read it there, with no claims and no sweep.
 `FluidAudioFetcher` pins FluidAudio's revisions for the whole process, so an app builds its
-installer before any engine prepares. Parakeet fills `detectedLanguage` from its transcript
+installer before any engine prepares. `HuggingFaceCache` reads Hugging Face's own cache
+(`~/.cache/huggingface/hub`, huggingface_hub's layout) and never writes it: `folder(for:)` is the
+snapshot holding every file an MLX entry pins, weights trusted by the SHA-256 their blob is
+named by, so an app can load a model the person already downloaded with Python or the `hf` CLI. Parakeet fills `detectedLanguage` from its transcript
 when the request names no language (`NLLanguageRecognizer`, at least 20 words, 0.5
 confidence).
 
