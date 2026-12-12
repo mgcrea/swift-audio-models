@@ -3,8 +3,10 @@ import Foundation
 // The checkpoint's configuration: `config.json`, `speech_tokenizer/config.json` and
 // `generation_config.json`. Field names are the vendored network's; every field has the
 // default Qwen3-TTS 12 Hz 0.6B uses, so a key the checkpoint leaves out (most of the speaker
-// encoder's) reads as upstream reads it. Trimmed from mlx-audio-swift's Qwen3TTSConfig.swift:
-// no CustomVoice speakers or dialects, and no mlx-swift-lm types.
+// encoder's) reads as upstream reads it. The 1.7B Base differs only in keys it states: the
+// talker's `hidden_size` (2048) and `intermediate_size` (6144), the speaker encoder's
+// `enc_dim` (2048), and no `quantization`. Trimmed from mlx-audio-swift's
+// Qwen3TTSConfig.swift: no CustomVoice speakers or dialects, and no mlx-swift-lm types.
 
 extension KeyedDecodingContainer {
   fileprivate func decode<T: Decodable>(_ key: Key, or fallback: T) throws -> T {
@@ -373,7 +375,8 @@ struct Qwen3TTSTokenizerConfig: Decodable, Sendable {
 /// `config.json`.
 struct Qwen3TTSModelConfig: Decodable, Sendable {
   /// How the talker's linear layers are quantized: `quantization` (or its duplicate
-  /// `quantization_config`). The 8-bit checkpoint says 64, 8, "affine".
+  /// `quantization_config`). The 8-bit checkpoint says 64, 8, "affine"; the bfloat16 one has
+  /// none.
   struct Quantization: Decodable, Sendable, Equatable {
     var groupSize: Int
     var bits: Int

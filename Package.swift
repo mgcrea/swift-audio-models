@@ -18,9 +18,9 @@ import PackageDescription
 // its post-processing is basic-pitch's note_creation.py in Swift. Apple frameworks only.
 //
 // `SpeechSynthesis` is text to speech in a voice taken from a reference clip and its
-// transcript: Qwen3-TTS 0.6B Base (Alibaba, Apache 2.0 weights) on MLX, vendored from
-// mlx-audio-swift (MIT) and corrected against Python mlx-audio, with the entry pinning its
-// checkpoint. mlx-swift only: no tokenizer or Hugging Face package.
+// transcript: Qwen3-TTS Base (Alibaba, Apache 2.0 weights) on MLX, vendored from
+// mlx-audio-swift (MIT) and corrected against Python mlx-audio, with the entries pinning its
+// 0.6B 8-bit and 1.7B bfloat16 checkpoints. mlx-swift only: no tokenizer or Hugging Face package.
 //
 // `MLXTranscription` is speech to text on MLX: Cohere Transcribe 2 Nano (Cohere, Apache 2.0
 // weights), vendored from mlx-audio-swift (MIT) with its own SentencePiece tokenizer checked

@@ -18,6 +18,8 @@ enum Fixtures {
   static let root = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!
   /// The checkpoint's small files, byte for byte: a model folder without its weights.
   static let checkpoint = root.appending(path: "checkpoint", directoryHint: .isDirectory)
+  /// The 1.7B Base checkpoint's config.json, the one small file of it that is not the 0.6B's.
+  static let checkpoint17B = root.appending(path: "checkpoint-1.7b", directoryHint: .isDirectory)
   /// What Python mlx-audio 0.5.9 computed, offline.
   static let python = root.appending(path: "python", directoryHint: .isDirectory)
   /// The live suite's, in Git LFS.

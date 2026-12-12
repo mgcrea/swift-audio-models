@@ -4,8 +4,10 @@ import Foundation
 @preconcurrency import MLX
 import MLXSupport
 
-/// Text to speech in the voice of a reference clip, with Qwen3-TTS 0.6B Base on MLX
-/// (`ModelEntry.qwen3TTS06BBase8bit`).
+/// Text to speech in the voice of a reference clip, with Qwen3-TTS Base on MLX: 0.6B 8-bit
+/// (`ModelEntry.qwen3TTS06BBase8bit`) or 1.7B bfloat16 (`ModelEntry.qwen3TTS17BBaseBF16`),
+/// whichever checkpoint the folder holds: the network reads its widths and quantization from
+/// the checkpoint's config.
 ///
 /// An actor on `MLXQueue`, the serial queue every MLX product here shares: every MLX
 /// operation, the load included, runs there, one at a time in the process and off Swift's
@@ -18,7 +20,8 @@ public actor SpeechSynthesizer {
   private let model: Qwen3TTSModel
   private var cachedReference: (key: ReferenceKey, audio: ReferenceAudio)?
 
-  /// Loads an installed `qwen3-tts-0.6b-base-8bit` folder. Throws
+  /// Loads an installed `qwen3-tts-0.6b-base-8bit` or `qwen3-tts-1.7b-base-bf16` folder (or
+  /// the same files in Hugging Face's cache, `HuggingFaceCache.folder(for:)`). Throws
   /// `SpeechSynthesisError.imprecise` when the GPU does not compute float32 at full precision.
   public init(modelFolder: URL) async throws {
     model = try await Self.load(modelFolder)

@@ -5,14 +5,15 @@ import MLXSupport
 
 /// What a reference clip gives the model, computed once per clip.
 struct ReferenceAudio {
-  /// The speaker encoder's x-vector, [1, 1024] float32.
+  /// The speaker encoder's x-vector, [1, talker width]: 1024 for the 0.6B, 2048 for the 1.7B.
   let speakerEmbedding: MLXArray
   /// The speech tokenizer's codes, [1, 16, frames].
   let codes: MLXArray
 }
 
-/// Qwen3-TTS 0.6B Base, cloning only: the talker and its code predictor, the speaker encoder,
-/// the speech tokenizer and the text tokenizer, read from an installed checkpoint.
+/// Qwen3-TTS Base (0.6B 8-bit or 1.7B bfloat16), cloning only: the talker and its code
+/// predictor, the speaker encoder, the speech tokenizer and the text tokenizer, read from an
+/// installed checkpoint.
 /// Rewritten from mlx-audio-swift's Qwen3TTS.swift (MIT, see NOTICE.txt): its in-context
 /// ("ICL") path as Python mlx-audio 0.5.9's `_generate_icl` runs it, without CustomVoice,
 /// VoiceDesign, streaming or downloading.
@@ -76,6 +77,12 @@ final class Qwen3TTSModel: @unchecked Sendable {
   ) {
     guard let encoderConfig = tokenizerConfig.encoderConfig else {
       throw SpeechSynthesisError.unexpectedModel("its speech tokenizer has no encoder")
+    }
+    // The x-vector takes a place in the talker's prompt, so it is as wide as the talker.
+    guard config.speakerEncoderConfig.encDim == config.talkerConfig.hiddenSize else {
+      throw SpeechSynthesisError.unexpectedModel(
+        "a \(config.speakerEncoderConfig.encDim)-wide x-vector for a "
+          + "\(config.talkerConfig.hiddenSize)-wide talker")
     }
     let talker = Qwen3TTSTalkerForConditionalGeneration(config: config.talkerConfig)
     let talkerWeights = Qwen3TTSTalkerForConditionalGeneration.sanitize(weights: weights)

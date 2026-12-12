@@ -8,7 +8,7 @@ Cadence. Private.
 | `AudioModels`    | A model entry pinned to a Hugging Face commit with every file's size and SHA-256; the installer that checks them; the observable store an app's Models pane reads; `StereoAudio` and decoding any audio file into it. Foundation, CryptoKit, Core ML, AVFoundation. |
 | `StemSeparation` | HTDemucs (Meta, MIT) on MLX, a network written in Swift: a song into drums, bass, other, vocals, guitar and piano. `ModelEntry.demucs6Stem` pins its weights. Depends on mlx-swift, pinned exactly. |
 | `NoteTranscription` | Spotify's Basic Pitch (Apache 2.0): audio to notes. Its Core ML model (272 KB) ships inside the package and compiles on first use; its post-processing is basic-pitch's in Swift, checked against Python. `ModelEntry.basicPitch` lists it, built in. Apple frameworks only. |
-| `SpeechSynthesis` | Qwen3-TTS 0.6B Base (Alibaba, Apache 2.0) on MLX: text to speech in the voice of a short reference clip and its transcript (`SpeechSynthesizer`, an actor), 24 kHz `MonoAudio` out, written as 16-bit WAV. `ModelEntry.qwen3TTS06BBase8bit` pins mlx-community's 8-bit checkpoint (2 GB). Vendored from mlx-audio-swift (MIT, `NOTICE.txt`) and corrected against Python mlx-audio. Depends on mlx-swift. |
+| `SpeechSynthesis` | Qwen3-TTS Base (Alibaba, Apache 2.0) on MLX: text to speech in the voice of a short reference clip and its transcript (`SpeechSynthesizer`, an actor), 24 kHz `MonoAudio` out, written as 16-bit WAV. `ModelEntry.qwen3TTS06BBase8bit` pins mlx-community's 0.6B 8-bit checkpoint (2 GB), `ModelEntry.qwen3TTS17BBaseBF16` its 1.7B bfloat16 one (4.5 GB, about 5.5 GB of memory while speaking); the same synthesizer loads either. Vendored from mlx-audio-swift (MIT, `NOTICE.txt`) and corrected against Python mlx-audio. Depends on mlx-swift. |
 | `SpeechTranscription` | Speech to text and who spoke, behind two protocols (`TranscriptionEngine`, `DiarizationEngine`): the requests, words and segments with times, language codes and speaker turns, and reading a transcript's language back (`LanguageDetection`). Foundation, AVFoundation for a live session's audio and NaturalLanguage, so an app can talk about transcription without linking an engine. |
 | `AppleSpeech` | Apple's on-device recognition as an engine (`AppleSpeechEngine`): words and segments with times, in the language asked for. Nothing downloads but each language's assets, which macOS installs on first use and shares between apps. Apple frameworks only, no `AudioModels`: there is no model file to pin. |
 | `FluidAudioEngines` | FluidAudio's models as entries (Parakeet TDT v3, its compact build, Parakeet Ultra and v2 for transcription; pyannote Community-1 and Nemotron 3 for diarization; Silero VAD for detecting speech), `FluidAudioFetcher` to have FluidAudio download them at their pinned commits, and the engines that run them from an installed folder (`ParakeetEngine`, `FluidDiarizerEngine`, `NemotronDiarizerEngine`); `StreamingTranscriber` reads live audio with Parakeet, utterance by utterance, cut where Silero VAD hears a pause. Depends on FluidAudio, pinned exactly. |
@@ -77,6 +77,20 @@ which an iPhone app does not survive. Pull its fixtures first:
 
     git lfs pull --include="Tests/SpeechSynthesisTests/Fixtures/live/*" --exclude=""
     AUDIO_MODELS_LIVE=1 swift test --filter LiveSpeechSynthesisTests
+
+The 1.7B is checked offline on its config and its tensors' names and shapes
+(`Fixtures/checkpoint-1.7b`, `Fixtures/tensors-1.7b.json`); its other small files are the
+0.6B's. Its live suite never downloads: it reads the checkpoint from Hugging Face's own cache
+and fails when that does not hold every pinned file. `QWEN_TTS_REFERENCE` (a WAV with its
+transcript in a `.txt` beside it) and `QWEN_TTS_TEXT` change the voice and the sentence, and
+`AUDIO_MODELS_OUTPUT` keeps the utterance, x-vector and codes for a comparison with Python:
+
+    AUDIO_MODELS_LIVE=1 swift test --filter LiveSpeechSynthesis17BTests
+
+On 2026-12-13 (M5 Max), cloning Filiation's story-film narrator: the x-vector matched Python
+mlx-audio 0.6.10's (cosine 1.000), the reference's codes 93 to 100 % per group, Whisper heard
+the French sentence word for word, and the utterance was as close to the narrator as Python's
+(x-vector cosine 0.994 for both). 6.1 s spoken in 7.9 s, 5.5 GB peak.
 
 MLXTranscription's offline tests check its tokenizer against Hugging Face `tokenizers` on the
 checkpoint's own `tokenizer.json` (`Scripts/make_cohere_fixture.py`), and the entry, the install
