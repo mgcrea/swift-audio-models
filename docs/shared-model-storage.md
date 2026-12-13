@@ -105,44 +105,33 @@ the app's lifetime. The open panel stays in the app.
 
 ## Migration per app
 
-Filiation, Pochette and Pupitre use the resolver through a mirrored copy of this file, until a
-release ships it. Cadence hasn't been changed.
+Filiation, Pochette and Pupitre link swift-audio-models 0.9.0 (`upToNextMinor` from 0.9.0) and
+use the package's types; none keeps a copy of this file. Cadence hasn't been changed.
 
-### Pochette and Pupitre (done, uncommitted)
+### Filiation (`Filiation/Narration/*`, ac2bc1b)
+
+- `NarrationModels.locations` is `ModelStorageResolver.resolve(...)` for the shared group,
+  asked for only when the running binary has the group entitlement; without it the store stays
+  in the private `Application Support/Filiation/Models`.
+- `NarrationService` runs on a `ModelResolver` whose `cacheBookmarkKey` is
+  `filiation.narration.huggingFaceCache`, the old grant's key, so an existing grant survives.
+  `modelFolder` is `resolver.activeURL(for: .speak)`, so the person's choice applies to cache
+  copies too.
+- Settings › Narration and the MCP tools report each model's storage and removable bytes
+  (`ModelDiskUsage`); a model only the cache holds offers "Use this model", never Remove.
+
+### Pochette (9505f37) and Pupitre (f1bd1b7)
 
 - `ModelRegistry.storage` is `ModelStorageResolver.resolve(groupID:appName:privateFolder:)`, and
   `ModelStore.shared` uses its `locations`. Settings › Models adds a line to its footer when the
   app fell back to its private folder.
-- "Disk space used" is now `ModelDiskUsage.report(for: ModelRegistry.all, in:)`
+- "Disk space used" is `ModelDiskUsage.report(for: ModelRegistry.all, in:)`
   `.totalRemovableBytes`: only the app's own models, without the other apps' or staging.
-- Both lock old releases: Pochette 0.6.3 (`upToNextMinor` from 0.6.1), Pupitre 0.4.0 (from
-  0.4.0). Their copy is a partial mirror, `Models/ModelStorageResolver.swift`, with only the
-  storage and disk-usage halves, which build against 0.4 onwards. It measures every listed
-  entry, since `isDownloaded` is newer than 0.4.
 - They don't use `ModelResolver` or a cache grant. Their only download, Demucs, is pinned to
   `mgcrea/pupitre-models`, which no one's Hugging Face cache holds, and Parakeet is an SDK
   model. Model selection stays with `ModelStore`.
-- When they move to a release that ships the resolver (a cross-minor bump for both), delete
-  the mirror.
-
-### Filiation (`Filiation/Narration/*`)
-
-- `ModelStore.narration` still uses `.applicationSupport("Filiation")`, which is private,
-  although `Filiation.entitlements` already has the group. Switch to
-  `resolve(groupID: "group.io.mgcrea.audio-models", appName: "Filiation", privateFolder: "Filiation")`.
-  That moves its Qwen3-TTS models into the group at the first launch and lets the other apps
-  see them. In a shared folder `NarrationModels.all` must list every model Filiation still
-  offers: anything it drops is swept once no app claims it.
-- Replace `HuggingFaceCacheGrant` with a
-  `ModelResolver(cacheBookmarkKey: "filiation.narration.huggingFaceCache")`. The key and the
-  bookmark kind are the same, so an existing grant survives. Keep `choose()`'s `NSOpenPanel`
-  and call `setCacheRoot(panel.url)` from it. `copies(of:under:)` becomes
-  `HuggingFaceCacheScan.folders(for:under:)`.
-- `NarrationService.modelFolder` (`store.installedURL(for: .speak) ?? cache.folder`) becomes
-  `resolver.activeURL(for: .speak)`, so the person's choice now applies to cache copies too.
-- In `NarrationPane`, replace `locations.diskUsage()` with the report. Rows for a model whose
-  `resolution(of:)?.source == .huggingFaceCache` and that has nothing managed should show no
-  Remove button.
+- Pupitre lists its own steps in `ModelRegistry.steps`: `ModelStep.allCases` also has the
+  steps of the package's other apps, which its Models pane leaves out.
 
 ### Cadence (`CadenceModelLocations.swift`, `CadenceShared/Storage/EngineStore.swift`, `ModelStorageLocation.swift`)
 
