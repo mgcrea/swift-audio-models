@@ -1,5 +1,9 @@
 import Foundation
+import MLX
+import MLXNN
 import MLXSupport
+
+@testable import SpeechSynthesis
 
 /// A scratch folder per test, removed when the test's value goes away. `@unchecked Sendable`:
 /// it only ever holds an immutable `URL`.
@@ -20,6 +24,10 @@ enum Fixtures {
   static let checkpoint = root.appending(path: "checkpoint", directoryHint: .isDirectory)
   /// The 1.7B Base checkpoint's config.json, the one small file of it that is not the 0.6B's.
   static let checkpoint17B = root.appending(path: "checkpoint-1.7b", directoryHint: .isDirectory)
+  /// The 0.6B CustomVoice checkpoint's config.json, the one small file of it that is not the
+  /// Base 0.6B's.
+  static let checkpointCustomVoice = root.appending(
+    path: "checkpoint-customvoice", directoryHint: .isDirectory)
   /// What Python mlx-audio 0.5.9 computed, offline.
   static let python = root.appending(path: "python", directoryHint: .isDirectory)
   /// The live suite's, in Git LFS.
@@ -68,4 +76,35 @@ func snr(_ reference: [Float], _ estimate: [Float]) -> Double {
     noise += Double((r - e) * (r - e))
   }
   return 10 * log10(signal / max(noise, 1e-30))
+}
+
+/// A tiny randomly initialised talker, cast to bfloat16 as the checkpoints' is, for the
+/// prompts' layouts.
+enum TinyTalker {
+  static func make() -> (Qwen3TTSTalkerForConditionalGeneration, Qwen3TTSModelConfig) {
+    var predictor = Qwen3TTSTalkerCodePredictorConfig()
+    predictor.hiddenSize = 16
+    predictor.intermediateSize = 32
+    predictor.numHiddenLayers = 1
+    predictor.numAttentionHeads = 2
+    predictor.numKeyValueHeads = 1
+    predictor.headDim = 8
+    predictor.numCodeGroups = 4
+    var talker = Qwen3TTSTalkerConfig()
+    talker.codePredictorConfig = predictor
+    talker.hiddenSize = 16
+    talker.intermediateSize = 32
+    talker.numHiddenLayers = 1
+    talker.numAttentionHeads = 2
+    talker.numKeyValueHeads = 1
+    talker.headDim = 8
+    talker.textHiddenSize = 8
+    talker.numCodeGroups = 4
+    talker.mropeSection = [2, 1, 1]
+    var config = Qwen3TTSModelConfig()
+    config.talkerConfig = talker
+    let model = Qwen3TTSTalkerForConditionalGeneration(config: talker)
+    model.update(parameters: model.parameters().mapValues { $0.asType(.bfloat16) })
+    return (model, config)
+  }
 }

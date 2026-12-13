@@ -32,7 +32,8 @@ public enum MLXTranscriptionError: Error, Equatable, LocalizedError {
 /// MLX keeps freed GPU buffers for reuse, without limit by default. On an iPhone 17 Pro Max that
 /// cache grew about 700 MB a second and the process was killed at 3.3 GB, five seconds in,
 /// with no crash or jetsam report (Cadence, 2026-12-10); on a Mac it reached 9.4 GB on an hour.
-/// `prepare` caps it at `cacheLimit` (256 MB by default), process-wide: an hour then peaks at
+/// `prepare` and each transcription lower it to `cacheLimit` (256 MB by default), process-wide
+/// and never raised (`MLXCacheLimit`): an hour then peaks at
 /// 1.5 GB on the iPhone and runs at 87 times real time.
 ///
 /// The GPU is denied to an iOS app in the background, and MLX cannot report that as an error:
@@ -100,7 +101,10 @@ public actor CohereEngine: TranscriptionEngine {
     guard Self.isInstalled(source, in: folder) else {
       throw MLXTranscriptionError.notInstalled(entry.displayName)
     }
-    Memory.cacheLimit = cacheLimit
+    // TF32 off before this process's first matrix product, which may be this one: MLX reads
+    // the switch once, and SpeechSynthesis refuses to run after a product that left it on.
+    MLXPrecision.configure()
+    MLXCacheLimit.lower(to: cacheLimit)
     try checkpoint()
     model = try withError { try CohereTranscribe2Model.fromModelDirectory(folder) }
   }
@@ -127,6 +131,8 @@ public actor CohereEngine: TranscriptionEngine {
   {
     try await prepare()
     guard let model else { throw MLXTranscriptionError.notInstalled(entry.displayName) }
+    // Process-wide: the app may have raised it since `prepare` (`MLXRuntime.limitMemory`).
+    MLXCacheLimit.lower(to: cacheLimit)
     defer { Memory.clearCache() }
     let started = Date()
     let transcript = try withError {
@@ -166,12 +172,7 @@ public actor CohereEngine: TranscriptionEngine {
   static func wait(until gpuAvailable: (@Sendable () -> Bool)?, every interval: TimeInterval = 0.25)
     throws
   {
-    try Task.checkCancellation()
-    guard let gpuAvailable else { return }
-    while !gpuAvailable() {
-      Thread.sleep(forTimeInterval: interval)
-      try Task.checkCancellation()
-    }
+    try GPUGate.wait(until: gpuAvailable, every: interval)
   }
 
   /// The language a text is in when its script names it among the model's 14: Arabic,

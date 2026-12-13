@@ -43,6 +43,10 @@ public enum SpeechSynthesisError: Error, Equatable, LocalizedError {
   case emptyTranscript
   /// The reference clip's duration in seconds, outside 1 to 30.
   case referenceLength(Double)
+  /// The checkpoint is CustomVoice, which speaks in its own voices and clones none.
+  case cannotClone
+  /// The checkpoint has no voice of that name (or is Base, which has none of its own).
+  case unknownVoice(String)
 
   public var errorDescription: String? {
     switch self {
@@ -58,6 +62,10 @@ public enum SpeechSynthesisError: Error, Equatable, LocalizedError {
     case .referenceLength(let seconds):
       "The voice's reference clip is \(seconds.formatted(.number.precision(.fractionLength(1)))) "
         + "seconds long; it needs to be between 1 and 30 seconds."
+    case .cannotClone:
+      "This speech model speaks in its own voices and can't imitate a recording."
+    case .unknownVoice(let voice):
+      "This speech model has no voice called “\(voice)”."
     }
   }
 }

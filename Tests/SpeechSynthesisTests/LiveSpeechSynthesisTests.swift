@@ -77,7 +77,7 @@ struct LiveSpeechSynthesisTests {
   @Test func theSpeakerEncoderGivesPythonsXVector() async throws {
     let model = try await Self.model.value
     let (reference, clip) = try reference()
-    let embedding = model.reference(clip).speakerEmbedding.asArray(Float.self)
+    let embedding = try model.reference(clip).speakerEmbedding.asArray(Float.self)
     #expect(embedding.count == 1024)
     let dot = zip(embedding, reference.speakerEmbedding).reduce(0) { $0 + Double($1.0 * $1.1) }
     let norms =
@@ -94,7 +94,7 @@ struct LiveSpeechSynthesisTests {
     let expected = try Fixtures.floats(Fixtures.live.appending(path: "decoded.f32"))
     let frames = reference.codes[0].count
     let codes = MLXArray(reference.codes.flatMap { $0.map(Int32.init) }, [1, 16, frames])
-    let decoded = model.speechTokenizer.decode(codes.transposed(0, 2, 1)).asArray(Float.self)
+    let decoded = try model.speechTokenizer.decode(codes.transposed(0, 2, 1)).asArray(Float.self)
     #expect(decoded.count == expected.count)
     let db = snr(expected, decoded)
     print("decoder: \(db) dB against Python")
@@ -109,7 +109,7 @@ struct LiveSpeechSynthesisTests {
     let rows = try Fixtures.json([[Int]].self, Fixtures.live.appending(path: "long-codes.json"))
     let expected = try Fixtures.floats(Fixtures.live.appending(path: "long-decoded.f32"))
     let codes = MLXArray(rows.flatMap { $0.map(Int32.init) }, [1, 16, rows[0].count])
-    let decoded = model.speechTokenizer.decoder.segmentedDecode(codes)[0, 0].asArray(Float.self)
+    let decoded = try model.speechTokenizer.decoder.segmentedDecode(codes)[0, 0].asArray(Float.self)
     #expect(decoded.count == expected.count)
     let db = snr(expected, decoded)
     print("segmented decoder: \(db) dB against Qwen's PyTorch")
@@ -125,7 +125,7 @@ struct LiveSpeechSynthesisTests {
     Memory.clearCache()
     let before = Memory.activeMemory
     GPU.resetPeakMemory()
-    _ = model.speechTokenizer.decoder.segmentedDecode(codes).asArray(Float.self)
+    _ = try model.speechTokenizer.decoder.segmentedDecode(codes).asArray(Float.self)
     let peak = Memory.peakMemory - before
     print("segmented decoder: peak \(peak / 1_048_576) MB above the model")
     #expect(peak < 600 << 20, "peak \(peak / 1_048_576) MB")
@@ -156,8 +156,8 @@ struct LiveSpeechSynthesisTests {
     var flipped = 0
     let codes = try model.generateCodes(
       reference.greedy.text, referenceText: reference.transcript,
-      reference: model.reference(clip), language: .french, parameters: greedy,
-      random: MLXRandom.RandomState(seed: 0)
+      reference: try model.reference(clip), language: .french, parameters: greedy,
+      random: MLXRandom.RandomState(seed: 0), gpuAvailable: nil
     ) { step, group, swiftLogits, picked in
       guard step < picks.count else { return picked }
       let size = group == 0 ? talkerVocabulary : codeVocabulary

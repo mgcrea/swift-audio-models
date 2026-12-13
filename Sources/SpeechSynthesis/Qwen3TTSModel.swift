@@ -11,12 +11,14 @@ struct ReferenceAudio {
   let codes: MLXArray
 }
 
-/// Qwen3-TTS Base (0.6B 8-bit or 1.7B bfloat16), cloning only: the talker and its code
-/// predictor, the speaker encoder, the speech tokenizer and the text tokenizer, read from an
-/// installed checkpoint.
+/// Qwen3-TTS Base (0.6B 8-bit or 1.7B bfloat16), which clones a voice, or CustomVoice (0.6B
+/// 8-bit), which speaks in voices of its own: the talker and its code predictor, the speech
+/// tokenizer and the text tokenizer, and for Base the speaker encoder, read from an installed
+/// checkpoint.
 /// Rewritten from mlx-audio-swift's Qwen3TTS.swift (MIT, see NOTICE.txt): its in-context
-/// ("ICL") path as Python mlx-audio 0.5.9's `_generate_icl` runs it, without CustomVoice,
-/// VoiceDesign, streaming or downloading.
+/// ("ICL") path as Python mlx-audio 0.5.9's `_generate_icl` runs it, and CustomVoice's as
+/// Python mlx-audio 0.6.10's `_generate_with_instruct` runs it without an instruction (which
+/// the 0.6B ignores), without VoiceDesign, streaming or downloading.
 final class Qwen3TTSModel: @unchecked Sendable {
   // @unchecked: MLX modules and arrays, used by one SpeechSynthesizer, one call at a time.
   static let sampleRate = 24_000.0
@@ -24,15 +26,19 @@ final class Qwen3TTSModel: @unchecked Sendable {
   let config: Qwen3TTSModelConfig
   let generation: Qwen3TTSGenerationConfig
   let talker: Qwen3TTSTalkerForConditionalGeneration
-  let speakerEncoder: Qwen3TTSSpeakerEncoder
+  /// Base's, which turns a clip into an x-vector; nil for CustomVoice, which has none.
+  let speakerEncoder: Qwen3TTSSpeakerEncoder?
   let speechTokenizer: Qwen3TTSSpeechTokenizer
   let tokenizer: QwenTokenizer
 
   /// Reads `folder`, an installed checkpoint, and writes nothing to it. Sets MLX's precision
   /// first, as the first MLX work in a process must (`MLXPrecision`), and throws
   /// `SpeechSynthesisError.imprecise` when the GPU still computes float32 as TF32.
-  init(folder: URL) throws {
+  /// `checkpoint` runs before each submission to the GPU (`GPUGate`): an iPhone's load reads
+  /// for seconds, and the app may go to the background meanwhile.
+  init(folder: URL, checkpoint: () throws -> Void = {}) throws {
     MLXPrecision.configure()
+    try checkpoint()
     let error = MLXPrecision.matmulError()
     guard error < MLXPrecision.tolerance else { throw SpeechSynthesisError.imprecise(error) }
     func decode<T: Decodable>(_ type: T.Type, _ path: String) throws -> T {
@@ -47,9 +53,8 @@ final class Qwen3TTSModel: @unchecked Sendable {
       }
     }
     config = try decode(Qwen3TTSModelConfig.self, "config.json")
-    guard config.ttsModelType == "base" else {
-      throw SpeechSynthesisError.unexpectedModel(
-        "a \(config.ttsModelType) checkpoint, and cloning a voice needs the base one")
+    guard Self.runs(config.ttsModelType) else {
+      throw SpeechSynthesisError.unexpectedModel("a \(config.ttsModelType) checkpoint")
     }
     generation = try decode(Qwen3TTSGenerationConfig.self, "generation_config.json")
     let tokenizerConfig = try decode(Qwen3TTSTokenizerConfig.self, "speech_tokenizer/config.json")
@@ -62,8 +67,25 @@ final class Qwen3TTSModel: @unchecked Sendable {
     (talker, speakerEncoder, speechTokenizer) = try Self.assemble(
       config: config, tokenizerConfig: tokenizerConfig, weights: try Self.loadWeights(in: folder),
       speechWeights: try Self.loadWeights(in: folder.appending(path: "speech_tokenizer")))
-    eval(talker.parameters(), speakerEncoder.parameters(), speechTokenizer.parameters())
+    try checkpoint()
+    eval(talker.parameters(), speechTokenizer.parameters())
+    if let speakerEncoder {
+      try checkpoint()
+      eval(speakerEncoder.parameters())
+    }
   }
+
+  /// The checkpoints this port runs: Base, and CustomVoice.
+  static func runs(_ modelType: String) -> Bool {
+    modelType == "base" || modelType == "custom_voice"
+  }
+
+  /// Whether this checkpoint clones from a reference clip (Base) rather than speaking in voices
+  /// of its own (CustomVoice).
+  var clones: Bool { speakerEncoder != nil }
+
+  /// CustomVoice's voices, lowercased as its config names them, sorted; empty for Base.
+  var voices: [String] { config.talkerConfig.spkId.keys.sorted() }
 
   /// The three networks with the checkpoint's tensors in place, not yet evaluated: every
   /// tensor checked for its name and shape, none missing and none left over. `weights` are
@@ -73,13 +95,18 @@ final class Qwen3TTSModel: @unchecked Sendable {
     config: Qwen3TTSModelConfig, tokenizerConfig: Qwen3TTSTokenizerConfig,
     weights: [String: MLXArray], speechWeights: [String: MLXArray]
   ) throws -> (
-    Qwen3TTSTalkerForConditionalGeneration, Qwen3TTSSpeakerEncoder, Qwen3TTSSpeechTokenizer
+    Qwen3TTSTalkerForConditionalGeneration, Qwen3TTSSpeakerEncoder?, Qwen3TTSSpeechTokenizer
   ) {
     guard let encoderConfig = tokenizerConfig.encoderConfig else {
       throw SpeechSynthesisError.unexpectedModel("its speech tokenizer has no encoder")
     }
+    let clones = config.ttsModelType == "base"
+    guard clones || !config.talkerConfig.spkId.isEmpty else {
+      throw SpeechSynthesisError.unexpectedModel(
+        "a \(config.ttsModelType) checkpoint with no voices")
+    }
     // The x-vector takes a place in the talker's prompt, so it is as wide as the talker.
-    guard config.speakerEncoderConfig.encDim == config.talkerConfig.hiddenSize else {
+    guard !clones || config.speakerEncoderConfig.encDim == config.talkerConfig.hiddenSize else {
       throw SpeechSynthesisError.unexpectedModel(
         "a \(config.speakerEncoderConfig.encDim)-wide x-vector for a "
           + "\(config.talkerConfig.hiddenSize)-wide talker")
@@ -96,12 +123,14 @@ final class Qwen3TTSModel: @unchecked Sendable {
           ? nil : (quantization.groupSize, quantization.bits, mode)
       }
     }
-    let speakerEncoder = Qwen3TTSSpeakerEncoder(config: config.speakerEncoderConfig)
+    let speakerEncoder = clones ? Qwen3TTSSpeakerEncoder(config: config.speakerEncoderConfig) : nil
     let speechTokenizer = Qwen3TTSSpeechTokenizer(
       config: tokenizerConfig, encoderConfig: encoderConfig)
     try load(talkerWeights, into: talker, "talker")
-    try load(
-      Qwen3TTSSpeakerEncoder.sanitize(weights: weights), into: speakerEncoder, "speaker encoder")
+    if let speakerEncoder {
+      try load(
+        Qwen3TTSSpeakerEncoder.sanitize(weights: weights), into: speakerEncoder, "speaker encoder")
+    }
     try load(
       Qwen3TTSSpeechTokenizer.sanitize(weights: speechWeights), into: speechTokenizer,
       "speech tokenizer")
@@ -138,11 +167,17 @@ final class Qwen3TTSModel: @unchecked Sendable {
     }
   }
 
-  /// A reference clip's x-vector and codes. `samples` are 24 kHz mono.
-  func reference(_ samples: [Float]) -> ReferenceAudio {
+  /// A reference clip's x-vector and codes. `samples` are 24 kHz mono. Base only.
+  func reference(_ samples: [Float], gpuAvailable: (@Sendable () -> Bool)? = nil) throws
+    -> ReferenceAudio
+  {
+    guard let speakerEncoder else { throw SpeechSynthesisError.cannotClone }
+    try GPUGate.wait(until: gpuAvailable)
     let embedding = speakerEncoder(SpeakerMel.compute(samples))
+    eval(embedding)
+    try GPUGate.wait(until: gpuAvailable)
     let codes = speechTokenizer.encode(MLXArray(samples))
-    eval(embedding, codes)
+    eval(codes)
     return ReferenceAudio(speakerEmbedding: embedding, codes: codes)
   }
 
@@ -155,12 +190,54 @@ final class Qwen3TTSModel: @unchecked Sendable {
     return id
   }
 
+  /// The voice token of CustomVoice's `voice`, and the dialect it asks for in place of
+  /// `language` when that is Chinese or automatic, as Python does.
+  func presetVoice(_ voice: String, language: SpeechLanguage) throws -> (
+    speakerID: Int, languageID: Int?
+  ) {
+    guard !clones else { throw SpeechSynthesisError.unknownVoice(voice) }
+    return try Self.presetVoice(voice, language: language, config: config.talkerConfig)
+  }
+
+  static func presetVoice(
+    _ voice: String, language: SpeechLanguage, config talkerConfig: Qwen3TTSTalkerConfig
+  ) throws -> (speakerID: Int, languageID: Int?) {
+    let name = voice.lowercased()
+    guard let speakerID = talkerConfig.spkId[name] else {
+      throw SpeechSynthesisError.unknownVoice(voice)
+    }
+    if language == .chinese || language == .auto, let dialect = talkerConfig.spkIsDialect[name],
+      let id = talkerConfig.codecLanguageId[dialect]
+    {
+      return (speakerID, id)
+    }
+    guard language != .auto else { return (speakerID, nil) }
+    guard let id = talkerConfig.codecLanguageId[language.rawValue] else {
+      throw SpeechSynthesisError.unexpectedModel("it has no \(language.rawValue)")
+    }
+    return (speakerID, id)
+  }
+
+  /// The audio of `generated` codes, [1, steps, 16]. `gpuAvailable` is checked before each
+  /// segment the speech tokenizer decodes.
+  func decode(_ generated: MLXArray, gpuAvailable: (@Sendable () -> Bool)? = nil) throws
+    -> [Float]
+  {
+    let samples = try speechTokenizer.decode(generated, gpuAvailable: gpuAvailable).asArray(
+      Float.self)
+    Memory.clearCache()
+    return samples
+  }
+
   /// The audio of `generated` codes alone: decoded after the reference's codes, as the model
   /// was trained to continue them, with the reference's share of the samples cut off.
-  func decode(_ generated: MLXArray, after reference: ReferenceAudio) -> [Float] {
+  func decode(
+    _ generated: MLXArray, after reference: ReferenceAudio,
+    gpuAvailable: (@Sendable () -> Bool)? = nil
+  ) throws -> [Float] {
     let referenceCodes = reference.codes.transposed(0, 2, 1)
     let codes = concatenated([referenceCodes, generated], axis: 1)
-    var audio = speechTokenizer.decode(codes)
+    var audio = try speechTokenizer.decode(codes, gpuAvailable: gpuAvailable)
     let cut = Int(
       Double(referenceCodes.dim(1)) / Double(max(codes.dim(1), 1)) * Double(audio.dim(0)))
     if cut > 0, cut < audio.dim(0) { audio = audio[cut...] }

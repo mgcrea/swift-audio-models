@@ -20,6 +20,8 @@ Tests/NoteTranscriptionTests/Fixtures/**/*.f32 binary
 Tests/SpeechSynthesisTests/Fixtures/checkpoint/** binary
 # The 1.7B Base checkpoint's config.json, the one file of it that differs from the 0.6B's small files.
 Tests/SpeechSynthesisTests/Fixtures/checkpoint-1.7b/** binary
+# The 0.6B CustomVoice checkpoint's config.json, likewise.
+Tests/SpeechSynthesisTests/Fixtures/checkpoint-customvoice/** binary
 Tests/SpeechSynthesisTests/Fixtures/python/** binary
 # Its live suite's: Python's codes, x-vector, decoded audio and greedy logits for a clip `say`
 # speaks, 4 MB read only with AUDIO_MODELS_LIVE=1.

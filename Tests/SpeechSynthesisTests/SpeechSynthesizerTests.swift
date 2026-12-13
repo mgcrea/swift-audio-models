@@ -34,6 +34,19 @@ struct SpeechSynthesizerTests {
     #expect(onQueue)
   }
 
+  /// A load waiting at a closed GPU gate stops when its task is cancelled, though it runs in
+  /// a dispatch block where the task's own cancellation never shows.
+  @Test func cancellingALoadStopsItsWaitForTheGPU() async {
+    let loading = Task {
+      try await MLXQueue.run(cancellable: { cancelled in
+        try GPUGate.wait(until: { false }, every: 0.01, cancelled: cancelled)
+      })
+    }
+    try? await Task.sleep(for: .milliseconds(50))
+    loading.cancel()
+    await #expect(throws: CancellationError.self) { try await loading.value }
+  }
+
   @Test func emptyTextIsRefused() throws {
     #expect(throws: SpeechSynthesisError.emptyText) {
       _ = try SpeechSynthesizer.check(" \n\t", transcript: "Bonjour.")

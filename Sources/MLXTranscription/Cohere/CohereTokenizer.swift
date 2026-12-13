@@ -153,7 +153,8 @@ struct CohereTokenizer: Sendable {
     var bytes: [UInt8] = []
     func flush() {
       guard !bytes.isEmpty else { return }
-      text += String(validating: bytes, as: UTF8.self)
+      text +=
+        String(validating: bytes, as: UTF8.self)
         ?? String(repeating: "\u{FFFD}", count: bytes.count)
       bytes.removeAll()
     }

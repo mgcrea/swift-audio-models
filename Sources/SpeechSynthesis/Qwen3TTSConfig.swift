@@ -129,6 +129,12 @@ struct Qwen3TTSTalkerConfig: Decodable, Sendable {
   /// `rope_scaling.mrope_section`: how the rotary dimensions split between the three
   /// position streams.
   var mropeSection: [Int]?
+  /// A CustomVoice checkpoint's voices, lowercased name to the codec token that stands for the
+  /// voice in its prompt. Empty for Base, which takes an x-vector there instead.
+  var spkId: [String: Int] = [:]
+  /// The voices that speak a Chinese dialect, to the `codec_language_id` key that asks for it.
+  /// The config writes `false` for every other voice, which is left out here.
+  var spkIsDialect: [String: String] = [:]
 
   enum CodingKeys: String, CodingKey {
     case codePredictorConfig = "code_predictor_config"
@@ -155,6 +161,17 @@ struct Qwen3TTSTalkerConfig: Decodable, Sendable {
     case codecPadId = "codec_pad_id"
     case codecBosId = "codec_bos_id"
     case codecLanguageId = "codec_language_id"
+    case spkId = "spk_id"
+    case spkIsDialect = "spk_is_dialect"
+  }
+
+  /// A `spk_is_dialect` value: `false`, or the dialect's name.
+  private struct Dialect: Decodable {
+    let name: String?
+    init(from decoder: any Decoder) throws {
+      let c = try decoder.singleValueContainer()
+      name = (try? c.decode(Bool.self)) != nil ? nil : try c.decode(String.self)
+    }
   }
 
   private struct RopeScaling: Decodable {
@@ -191,6 +208,10 @@ struct Qwen3TTSTalkerConfig: Decodable, Sendable {
     codecBosId = try c.decode(.codecBosId, or: codecBosId)
     codecLanguageId = try c.decode(.codecLanguageId, or: codecLanguageId)
     mropeSection = try c.decodeIfPresent(RopeScaling.self, forKey: .ropeScaling)?.mropeSection
+    spkId = try c.decode(.spkId, or: spkId)
+    spkIsDialect =
+      try c.decodeIfPresent([String: Dialect].self, forKey: .spkIsDialect)?
+      .compactMapValues(\.name) ?? [:]
   }
 }
 
@@ -405,7 +426,8 @@ struct Qwen3TTSModelConfig: Decodable, Sendable {
   var talkerConfig = Qwen3TTSTalkerConfig()
   var speakerEncoderConfig = Qwen3TTSSpeakerEncoderConfig()
   var quantization: Quantization?
-  /// "base" clones; "custom_voice" and "voice_design" are other checkpoints this port drops.
+  /// "base" clones; "custom_voice" speaks in the voices `talkerConfig.spkId` names;
+  /// "voice_design" is a checkpoint this port does not run.
   var ttsModelType = "base"
   var assistantTokenId = 77_091
   var imStartTokenId = 151_644

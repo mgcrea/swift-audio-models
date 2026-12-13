@@ -19,4 +19,17 @@ package enum MLXQueue {
       }
     }
   }
+
+  /// Runs `work` on the queue with a flag set when the awaiting task is cancelled, for work
+  /// that waits at `GPUGate`: a dispatch block cannot see the task's cancellation otherwise.
+  package static func run<T>(
+    cancellable work: @escaping @Sendable (CancellationFlag) throws -> sending T
+  ) async throws -> T {
+    let flag = CancellationFlag()
+    return try await withTaskCancellationHandler {
+      try await run { try work(flag) }
+    } onCancel: {
+      flag.set()
+    }
+  }
 }

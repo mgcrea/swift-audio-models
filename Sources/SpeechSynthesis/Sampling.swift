@@ -28,6 +28,15 @@ struct SamplingParameters: Equatable, Sendable {
     maxTokens = generation.maxNewTokens
   }
 
+  /// The checkpoint's settings as they are, as Python's CustomVoice path uses them.
+  init(checkpoint generation: Qwen3TTSGenerationConfig) {
+    temperature = generation.temperature
+    topK = generation.topK
+    topP = generation.topP
+    repetitionPenalty = generation.repetitionPenalty
+    maxTokens = generation.maxNewTokens
+  }
+
   init(temperature: Float, topK: Int, topP: Float, repetitionPenalty: Float, maxTokens: Int) {
     self.temperature = temperature
     self.topK = topK

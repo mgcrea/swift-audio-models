@@ -108,7 +108,7 @@ struct Qwen3TTS17BTests {
     #expect(talker.codecHead.weight.shape == [3072, 2048])
     // The x-vector is as wide as the talker it is placed in.
     #expect(
-      speakerEncoder.parameters().flattened().contains {
+      try #require(speakerEncoder).parameters().flattened().contains {
         $0.0 == "fc.weight" && $0.1.dim(0) == 2048
       })
   }

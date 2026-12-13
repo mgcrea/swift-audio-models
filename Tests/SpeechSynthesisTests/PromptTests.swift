@@ -10,33 +10,6 @@ import Testing
 struct PromptTests {
   init() { MLXTestSupport.metalLibrary }
 
-  private func tinyTalker() -> (Qwen3TTSTalkerForConditionalGeneration, Qwen3TTSModelConfig) {
-    var predictor = Qwen3TTSTalkerCodePredictorConfig()
-    predictor.hiddenSize = 16
-    predictor.intermediateSize = 32
-    predictor.numHiddenLayers = 1
-    predictor.numAttentionHeads = 2
-    predictor.numKeyValueHeads = 1
-    predictor.headDim = 8
-    predictor.numCodeGroups = 4
-    var talker = Qwen3TTSTalkerConfig()
-    talker.codePredictorConfig = predictor
-    talker.hiddenSize = 16
-    talker.intermediateSize = 32
-    talker.numHiddenLayers = 1
-    talker.numAttentionHeads = 2
-    talker.numKeyValueHeads = 1
-    talker.headDim = 8
-    talker.textHiddenSize = 8
-    talker.numCodeGroups = 4
-    talker.mropeSection = [2, 1, 1]
-    var config = Qwen3TTSModelConfig()
-    config.talkerConfig = talker
-    let model = Qwen3TTSTalkerForConditionalGeneration(config: talker)
-    model.update(parameters: model.parameters().mapValues { $0.asType(.bfloat16) })
-    return (model, config)
-  }
-
   private func reference(groups: Int = 4, frames: Int = 5) -> ReferenceAudio {
     ReferenceAudio(
       speakerEmbedding: MLXRandom.normal([1, 16]),  // float32, as the encoder gives it
@@ -46,7 +19,7 @@ struct PromptTests {
   /// Fix 5: the x-vector joins the prompt as bfloat16, as Python casts it; float32 would
   /// promote the whole prompt and change every number after it.
   @Test func thePromptStaysInTheEmbeddingsDtype() {
-    let (talker, config) = tinyTalker()
+    let (talker, config) = TinyTalker.make()
     let prompt = Qwen3TTSPrompt(
       talker: talker, config: config, ids: .init(role: [151_644, 77_091, 198], text: [9, 10]),
       reference: reference(), languageID: 2061)
@@ -58,7 +31,7 @@ struct PromptTests {
   /// x-vector, pad: 6), the words and end-of-text (2 + 1), codec bos and the clip's frames
   /// (1 + 5). Without a language the prefix is one shorter.
   @Test func thePromptHasPythonsLength() {
-    let (talker, config) = tinyTalker()
+    let (talker, config) = TinyTalker.make()
     let ids = Qwen3TTSPrompt.IDs(role: [151_644, 77_091, 198], text: [9, 10])
     let french = Qwen3TTSPrompt(
       talker: talker, config: config, ids: ids, reference: reference(), languageID: 2061)

@@ -34,8 +34,10 @@ struct SpanVoiceEmbedder: @unchecked Sendable {
   func voices(_ samples: [Float], spans: [String: [SoloSpans.Span]]) async -> [String: [Float]] {
     let seconds = Double(samples.count) / Double(OfflineDiarizerConfig.default.sampleRate)
     let queued = spans.flatMap { key, spans in
-      spans.filter { $0.start.isFinite && $0.end.isFinite && $0.start < $0.end && $0.start < seconds }
-        .map { (key: key, range: $0.start..<$0.end) }
+      spans.filter {
+        $0.start.isFinite && $0.end.isFinite && $0.start < $0.end && $0.start < seconds
+      }
+      .map { (key: key, range: $0.start..<$0.end) }
     }
     guard !queued.isEmpty,
       let embeddings = try? await manager.embedSpans(

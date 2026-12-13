@@ -1,8 +1,10 @@
 import Foundation
 @preconcurrency import MLX
 import MLXNN
+import MLXSupport
 
-/// The generation loop, as Python mlx-audio 0.5.9's `_generate_icl` runs it: the talker
+/// The generation loop, as Python mlx-audio 0.5.9's `_generate_icl` runs it (and 0.6.10's
+/// `_generate_with_instruct`, the same loop with every position's text side a pad): the talker
 /// picks each step's first code group, the code predictor the 15 others, and the next step's
 /// input is all 16 groups' embeddings summed over a text pad.
 extension Qwen3TTSModel {
@@ -15,13 +17,40 @@ extension Qwen3TTSModel {
   /// first token ends the speech.
   func generateCodes(
     _ text: String, referenceText: String, reference: ReferenceAudio, language: SpeechLanguage,
-    parameters: SamplingParameters, random: MLXRandom.RandomState, replay: Replay? = nil
+    parameters: SamplingParameters, random: MLXRandom.RandomState,
+    gpuAvailable: (@Sendable () -> Bool)? = nil, replay: Replay? = nil
   ) throws -> MLXArray? {
-    let talkerConfig = config.talkerConfig
     let prompt = Qwen3TTSPrompt(
       talker: talker, config: config,
       ids: Qwen3TTSPrompt.ids(text: text, referenceText: referenceText, tokenizer: tokenizer),
       reference: reference, languageID: try languageID(language))
+    return try generateCodes(
+      from: prompt, parameters: parameters, random: random, gpuAvailable: gpuAvailable,
+      replay: replay)
+  }
+
+  /// The codes for `text` spoken in CustomVoice's `voice`, [1, steps, 16]; nil when the very
+  /// first token ends the speech.
+  func generateCodes(
+    _ text: String, voice: String, language: SpeechLanguage, parameters: SamplingParameters,
+    random: MLXRandom.RandomState, gpuAvailable: (@Sendable () -> Bool)? = nil,
+    replay: Replay? = nil
+  ) throws -> MLXArray? {
+    let (speakerID, languageID) = try presetVoice(voice, language: language)
+    let prompt = Qwen3TTSPrompt(
+      talker: talker, config: config, ids: Qwen3TTSPrompt.ids(text: text, tokenizer: tokenizer),
+      speakerID: speakerID, languageID: languageID)
+    return try generateCodes(
+      from: prompt, parameters: parameters, random: random, gpuAvailable: gpuAvailable,
+      replay: replay)
+  }
+
+  /// The loop both prompts share. `gpuAvailable` is checked before every step (`GPUGate`).
+  func generateCodes(
+    from prompt: Qwen3TTSPrompt, parameters: SamplingParameters, random: MLXRandom.RandomState,
+    gpuAvailable: (@Sendable () -> Bool)?, replay: Replay?
+  ) throws -> MLXArray? {
+    let talkerConfig = config.talkerConfig
     let cache = talker.makeCache()
     let codeCache = talker.codePredictor.makeCache()
     let eos = talkerConfig.codecEosTokenId
@@ -31,7 +60,7 @@ extension Qwen3TTSModel {
     var input = prompt.inputs
     defer { Memory.clearCache() }
     for step in 0..<parameters.maxTokens {
-      try Task.checkCancellation()
+      try GPUGate.wait(until: gpuAvailable)
       let (logits, hidden) = talker(input, cache: cache)
       var first = TokenSampler.sample(
         logits, parameters: parameters, history: history, suppressed: suppressed, random: random)

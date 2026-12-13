@@ -108,4 +108,58 @@ extension ModelEntry {
     This product uses Qwen3-TTS by Alibaba Cloud (the Qwen team), licensed under the Apache \
     License 2.0. Source: https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base.
     """
+
+  /// Qwen3-TTS 12 Hz 0.6B CustomVoice, 8-bit, as mlx-community converted it for MLX: the
+  /// 0.6B network with nine voices of its own, named in its config (`spk_id`), and no speaker
+  /// encoder, so it speaks in those voices and clones none. None of the nine is French: Ryan
+  /// and Aiden are English voices, Serena, Vivian, Uncle Fu, Eric and Dylan Chinese (the last
+  /// two in Sichuan and Beijing dialects), Ono Anna Japanese, Sohee Korean; every one speaks
+  /// all ten languages, with its own accent. Its text tokenizer, generation config and speech
+  /// tokenizer are byte for byte the Base's. Every file the loader reads, at the repository's
+  /// root. The id names the folder on disk and apps' defaults keys: it never changes.
+  public static let qwen3TTS06BCustomVoice8bit = ModelEntry(
+    id: "qwen3-tts-0.6b-customvoice-8bit",
+    step: .speak,
+    displayName: "Qwen3-TTS 0.6B CustomVoice",
+    summary: "Speaks text in one of nine built-in voices.",
+    author: "Alibaba (Qwen team)",
+    source: .huggingFace(
+      HuggingFaceSource(
+        repo: "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit",
+        revision: "049ef77fe8816b536193c0c25f9a214d17921282",
+        packagePath: "",
+        files: [
+          ModelFile(
+            path: "config.json", bytes: 6058,
+            sha256: "2eea3665564268139c3beb8d497fd3c2e4524e9eed5452836cdf1de96ed3cdbd"),
+          ModelFile(
+            path: "generation_config.json", bytes: 245,
+            sha256: "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"),
+          ModelFile(
+            path: "merges.txt", bytes: 1_671_839,
+            sha256: "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+          ModelFile(
+            path: "model.safetensors", bytes: 1_286_743_170,
+            sha256: "3bcb2c4a127e6243e81a30b7126c7865f686d3559de4f938e5d3b150c6a9560d"),
+          ModelFile(
+            path: "tokenizer_config.json", bytes: 7344,
+            sha256: "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"),
+          ModelFile(
+            path: "vocab.json", bytes: 2_776_833,
+            sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+          ModelFile(
+            path: "speech_tokenizer/config.json", bytes: 2336,
+            sha256: "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"),
+          ModelFile(
+            path: "speech_tokenizer/model.safetensors", bytes: 682_293_092,
+            sha256: "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"),
+        ],
+        format: .mlx)),
+    license: .apache2,
+    attribution: qwen3TTSCustomVoiceAttribution)
+
+  static let qwen3TTSCustomVoiceAttribution = """
+    This product uses Qwen3-TTS by Alibaba Cloud (the Qwen team), licensed under the Apache \
+    License 2.0. Source: https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice.
+    """
 }

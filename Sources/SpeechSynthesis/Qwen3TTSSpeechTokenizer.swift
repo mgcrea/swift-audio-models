@@ -1,6 +1,7 @@
 import Foundation
 @preconcurrency import MLX
 import MLXNN
+import MLXSupport
 
 // The speech tokenizer: 24 kHz audio to 16 code groups at 12.5 Hz, and back. Rewritten from
 // mlx-audio-swift's Qwen3TTSSpeechTokenizer.swift (MIT, see NOTICE.txt), lines 794-1100, for
@@ -129,13 +130,16 @@ final class Qwen3TTSSpeechTokenizerDecoder: Module {
   /// attend to through stacked sliding windows, and each convolution segment the
   /// `convolutionContext` codes its kernels reach. Memory follows `segment`, not the length.
   /// (Python's `chunked_decode`, 300 codes with 25 of context, cut both short.)
-  func segmentedDecode(_ codes: MLXArray, segment: Int = 32) -> MLXArray {
+  func segmentedDecode(
+    _ codes: MLXArray, segment: Int = 32, gpuAvailable: (@Sendable () -> Bool)? = nil
+  ) throws -> MLXArray {
     let total = codes.dim(-1)
     let latent = preConv(quantizer.decode(codes)).transposed(0, 2, 1)  // [batch, time, latent]
     let reach = preTransformer.config.numHiddenLayers * (preTransformer.config.slidingWindow - 1)
     var hidden: [MLXArray] = []
     var start = 0
     while start < total {
+      try GPUGate.wait(until: gpuAvailable)
       let end = min(start + segment, total)
       let from = max(0, start - reach)
       let out = preTransformer(latent[0..., from..<end, 0...], start: from)
@@ -151,6 +155,7 @@ final class Qwen3TTSSpeechTokenizerDecoder: Module {
     var chunks: [MLXArray] = []
     start = 0
     while start < total {
+      try GPUGate.wait(until: gpuAvailable)
       let end = min(start + segment, total)
       let from = max(0, start - Self.convolutionContext)
       let wav = convolutions(transformed[0..., 0..., from..<end], stepwise: true)[
@@ -182,11 +187,13 @@ final class Qwen3TTSSpeechTokenizer: Module {
     encoderModel.encode(samples.reshaped(1, 1, -1))
   }
 
-  /// Codes [1, time, 16] to a waveform [samples], cut to the codes whose first group is not 0,
-  /// as Python mlx-audio's `decode` and its caller do.
-  func decode(_ codes: MLXArray) -> MLXArray {
-    var wav = decoder.segmentedDecode(codes.transposed(0, 2, 1))[0, 0]
-    let valid = Int((codes[0, 0..., 0] .> 0).sum().item(Int32.self)) * decodeUpsampleRate
+  /// Codes [1, time, 16] to a waveform [samples], cut to the codes whose first group is a
+  /// code (`>= 0`; 0 is one), as Python mlx-audio 0.6.10's `decode` and its caller do: only a
+  /// batch's padding is cut, and one utterance has none.
+  func decode(_ codes: MLXArray, gpuAvailable: (@Sendable () -> Bool)? = nil) throws -> MLXArray {
+    var wav = try decoder.segmentedDecode(codes.transposed(0, 2, 1), gpuAvailable: gpuAvailable)[
+      0, 0]
+    let valid = Int((codes[0, 0..., 0] .>= 0).sum().item(Int32.self)) * decodeUpsampleRate
     if valid > 0, valid < wav.dim(0) { wav = wav[..<valid] }
     return wav
   }

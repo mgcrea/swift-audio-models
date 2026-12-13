@@ -60,7 +60,7 @@ struct LiveSpeechSynthesis17BTests {
     let (embedding, codes) = try await SpeechSynthesizer.onQueue {
       let model = try Qwen3TTSModel(folder: folder)
       let clip = try SpeechSynthesizer.referenceClip(at: voice.audio)
-      let reference = model.reference(clip.samples)
+      let reference = try model.reference(clip.samples)
       return (
         reference.speakerEmbedding.asType(.float32).asArray(Float.self),
         (0..<reference.codes.dim(1)).map { reference.codes[0, $0].asArray(Int32.self) }

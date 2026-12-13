@@ -73,7 +73,8 @@ public struct HuggingFaceCache: Sendable {
         let target = try? FileManager.default.destinationOfSymbolicLink(
           atPath: current.path(percentEncoded: false))
       else { break }
-      current = URL(filePath: target, relativeTo: current.deletingLastPathComponent())
+      current =
+        URL(filePath: target, relativeTo: current.deletingLastPathComponent())
         .standardizedFileURL
       hops.append(current)
     }
