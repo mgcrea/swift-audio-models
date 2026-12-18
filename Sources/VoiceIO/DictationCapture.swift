@@ -94,8 +94,10 @@ public final class DictationCapture {
   /// whose converter is built from that input's format. That is how a recording carries on
   /// after the input changes.
   ///
-  /// Throws `Failure`, the engine's own error, or `CancellationError` when a `stop` or another
-  /// `start` came while the permission prompt was up.
+  /// Throws `Failure`, `UnsupportedAudioConversion` when the microphone's format cannot be
+  /// converted to `format` (nothing is left open), the engine's own error, or
+  /// `CancellationError` when a `stop` or another `start` came while the permission prompt was
+  /// up.
   public func start(
     format: AVAudioFormat,
     feed: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
@@ -123,7 +125,15 @@ public final class DictationCapture {
       levelStream = stream
       levelContinuation = continuation
     }
-    let pipe = TapPipe(from: micFormat, to: format, feed: feed, levels: levelContinuation)
+    let pipe: TapPipe
+    do {
+      pipe = try TapPipe.checked(from: micFormat, to: format, feed: feed, levels: levelContinuation)
+    } catch {
+      // Nothing started yet: the engine goes with this scope, the session goes back.
+      levelContinuation?.finish()
+      releaseSession()
+      throw error
+    }
     node.installTap(onBus: 0, bufferSize: 2048, format: micFormat, block: pipe.block())
     engine.prepare()
     do {

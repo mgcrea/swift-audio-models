@@ -69,6 +69,31 @@ struct AppleSpeechEngineTests {
     #expect(resolved("ja", among: [Locale(identifier: "de_DE")]) == nil)
   }
 
+  /// The Mac's locale carries its preferences as extensions (first weekday, hour cycle, a
+  /// measurement region): they name no other way of speaking, so the offered locale of its
+  /// language and region is kept rather than the language's home region.
+  @Test(arguments: [
+    ("en_GB@fw=mon", "en-GB"), ("zh_TW@rg=twzzzz", "zh-TW"), ("fr_CA@hours=h23", "fr-CA"),
+    ("en_US@rg=frzzzz", "en-US"), ("en_GB@rg=uszzzz;fw=sun", "en-GB"), ("zh-Hant-TW", "zh-TW"),
+  ])
+  func aLocalesExtensionsDoNotHideItsRegion(identifier: String, expected: String) {
+    let among = ["en_US", "en_GB", "fr_FR", "fr_CA", "zh_CN", "zh_TW"].map {
+      Locale(identifier: $0)
+    }
+    #expect(resolved(identifier, among: among) == expected, "\(identifier)")
+  }
+
+  /// A measurement region (`rg`) is not the language's: a Mac in English (US) set to France's
+  /// units still dictates American English, not a region nobody speaks it in.
+  @Test func aRegionOverrideIsNotTheLanguagesRegion() {
+    #expect(
+      resolved("en_AU@rg=frzzzz", among: ["en_US", "en_AU"].map { Locale(identifier: $0) })
+        == "en-AU")
+    #expect(
+      !AppleSpeechEngine.sameVariety(
+        Locale(identifier: "zh_TW").language, Locale(identifier: "zh_Hans_TW").language))
+  }
+
   @Test func aSameLanguageLocaleStandsInWhenTheHomeRegionIsMissing() {
     #expect(resolved("fr", among: [Locale(identifier: "fr_CA")]) == "fr-CA")
   }

@@ -21,6 +21,20 @@ import Foundation
 ///
 /// Every other FluidAudio entry goes to `fallback`, when one is given (a `FluidAudioFetcher`
 /// for an app that also installs the diarizers), and is not downloadable otherwise.
+///
+/// **Parakeet Ultra and v2 still go to the fallback**, and so through FluidAudio's downloader
+/// and everything above that it takes from the environment. Only v3's files are listed
+/// (`ParakeetFiles`): Ultra and v2 are other repositories, each with its own required bundles
+/// and its own commit, and nobody has run `Scripts/list_hf_files.py` on them and checked the
+/// list against what FluidAudio downloads for them, as the tests do for v3. Until then a list
+/// guessed from v3's would install a folder FluidAudio's loader may refuse, or miss a file it
+/// needs. Listing them is the script's command with their repository, commit and bundles.
+///
+/// A file already in the folder with its pinned size and SHA-256 is kept and not downloaded,
+/// so installing into a folder that holds part of the model (FluidAudio's own, or an
+/// interrupted install) fetches only what is missing or wrong; a wrong one is replaced. A
+/// revision marker naming another commit is removed before anything is written, so a folder
+/// half-way between two commits never claims either.
 public struct ParakeetFileFetcher: SDKFetcher {
   /// One download: the folder FluidAudio names the model, and every file in it.
   struct Layout: Sendable {
@@ -85,28 +99,46 @@ public struct ParakeetFileFetcher: SDKFetcher {
     let directory = folder.appending(path: layout.folderName, directoryHint: .isDirectory)
     let files = FileManager.default
     let meter = ProgressMeter(total: source.bytes, report: progress)
+    let marker = directory.appending(path: Self.revisionMarker)
+    if files.fileExists(atPath: marker.path(percentEncoded: false)),
+      !FluidAudioFetcher.matchesRevision(at: directory, revision: pin.revision)
+    {
+      try files.removeItem(at: marker)
+    }
     var done: Int64 = 0
     for file in layout.files {
       try Task.checkCancellation()
       guard let url = Self.url(of: file, at: pin) else {
         throw ModelInstallError.fileMismatch(path: file.path, repo: pin.repo)
       }
+      let destination = directory.appending(path: file.path)
+      if (try? file.verify(destination, repo: pin.repo)) != nil {
+        done += file.bytes
+        meter.report(Double(done) / Double(source.bytes))
+        continue
+      }
       let base = done
       let temporary: URL
       do {
-        temporary = try await fetcher.fetch(url) { received in
+        temporary = try await fetcher.fetch(url, expectedBytes: file.bytes) { received in
           meter.report(Double(base + min(received, file.bytes)) / Double(source.bytes))
         }
       } catch let error as HTTPStatusError where error.status == 404 {
         throw ModelInstallError.fileMismatch(path: file.path, repo: pin.repo)
+      } catch is DownloadTooLarge {
+        // More than the pinned size is not the pinned file; the fetcher stopped it there.
+        throw ModelInstallError.fileMismatch(path: file.path, repo: pin.repo)
       }
       // Checked before it is moved in, so a file that is not the pinned one never sits in the
-      // model's folder, where a completeness check would take it.
-      let destination = directory.appending(path: file.path)
+      // model's folder, where a completeness check would take it. One already there, which
+      // did not match, is replaced.
       do {
         try file.verify(temporary, repo: pin.repo)
         try files.createDirectory(
           at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if files.fileExists(atPath: destination.path(percentEncoded: false)) {
+          try files.removeItem(at: destination)
+        }
         try files.moveItem(at: temporary, to: destination)
       } catch {
         try? files.removeItem(at: temporary)

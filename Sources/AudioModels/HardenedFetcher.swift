@@ -26,12 +26,36 @@ public struct HostAllowlist: Hashable, Sendable {
     hosts: ["huggingface.co"], subdomainsOf: ["hf.co"])
 
   /// Whether a request may go to `url`.
+  ///
+  /// The host is judged as the URL carries it, percent-encoding included, and must be a plain
+  /// DNS name before it is compared: decoded, `evil.com%00.hf.co` or `evil.com%2F.hf.co` would
+  /// end in `.hf.co` and name another host to whatever reads it next.
   public func allows(_ url: URL) -> Bool {
     guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
       url.port == nil || url.port == 443,
-      let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty
+      let host = url.host(percentEncoded: true)?.lowercased(), Self.isHostname(host)
     else { return false }
     return hosts.contains(host) || subdomainsOf.contains { host.hasSuffix("." + $0) }
+  }
+
+  /// Whether `host` is a lowercase DNS name of letters, digits and hyphens: labels of 1 to 63
+  /// characters that neither start nor end with a hyphen, none empty (so no leading, trailing
+  /// or doubled dot), 253 characters at most. A percent sign, an IP literal's brackets or
+  /// anything else outside that set refuses it.
+  static func isHostname(_ host: String) -> Bool {
+    guard !host.isEmpty, host.utf8.count <= 253 else { return false }
+    return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+      let bytes = Array(label.utf8)
+      guard let first = bytes.first, let last = bytes.last, bytes.count <= 63 else {
+        return false
+      }
+      func isAlphanumeric(_ byte: UInt8) -> Bool {
+        (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+          || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+      }
+      return isAlphanumeric(first) && isAlphanumeric(last)
+        && bytes.allSatisfy { isAlphanumeric($0) || $0 == UInt8(ascii: "-") }
+    }
   }
 }
 
@@ -112,10 +136,18 @@ public struct HardenedFetcher: FileFetcher {
   public func fetch(_ url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws
     -> URL
   {
+    try await fetch(url, expectedBytes: nil, progress: progress)
+  }
+
+  /// Stops with `DownloadTooLarge` once the response announces, or has sent, more than
+  /// `expectedBytes`.
+  public func fetch(
+    _ url: URL, expectedBytes: Int64?, progress: @escaping @Sendable (Int64) -> Void
+  ) async throws -> URL {
     guard allowlist.allows(url) else { throw HardenedFetchError.hostNotAllowed(url) }
     var request = URLRequest(url: url)
     request.httpShouldHandleCookies = false
-    let delegate = DownloadDelegate(progress: progress, allowlist: allowlist)
+    let delegate = DownloadDelegate(progress: progress, allowlist: allowlist, limit: expectedBytes)
     let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     let task = session.downloadTask(with: request)

@@ -46,14 +46,33 @@ struct AppleDictationTests {
   /// The results' own error over the analyzer's, and a cancellation is never a failure: the
   /// deadline cancels a stream that would not end, and its text so far is the text.
   @Test func aFinishReportsTheResultsFailureFirst() {
+    for heard in ["", "some words"] {
+      #expect(
+        AppleDictationRecognizer.failure(
+          results: Broken(), finalizing: CancellationError(), heard: heard) as? Broken == Broken())
+      #expect(
+        AppleDictationRecognizer.failure(
+          results: CancellationError(), finalizing: nil, heard: heard)
+          == nil)
+      #expect(AppleDictationRecognizer.failure(results: nil, finalizing: nil, heard: heard) == nil)
+    }
     #expect(
-      AppleDictationRecognizer.failure(results: Broken(), finalizing: CancellationError())
+      AppleDictationRecognizer.failure(
+        results: CancellationError(), finalizing: Broken(), heard: "")
         as? Broken == Broken())
+  }
+
+  /// Finalizing failing after the results stream ended with words: the words are the
+  /// dictation, as Cadence inserted them. Only with nothing heard is it a failure.
+  @Test func aFinalizeFailureAfterWordsWereHeardIsNotAFailure() {
     #expect(
-      AppleDictationRecognizer.failure(results: CancellationError(), finalizing: Broken())
-        as? Broken == Broken())
+      AppleDictationRecognizer.failure(results: nil, finalizing: Broken(), heard: "Hello there.")
+        == nil)
     #expect(
-      AppleDictationRecognizer.failure(results: CancellationError(), finalizing: nil) == nil)
-    #expect(AppleDictationRecognizer.failure(results: nil, finalizing: nil) == nil)
+      AppleDictationRecognizer.failure(
+        results: CancellationError(), finalizing: Broken(), heard: "Hello there.") == nil)
+    #expect(
+      AppleDictationRecognizer.failure(results: nil, finalizing: Broken(), heard: "") as? Broken
+        == Broken())
   }
 }

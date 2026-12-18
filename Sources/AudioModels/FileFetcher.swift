@@ -5,6 +5,50 @@ import Foundation
 public protocol FileFetcher: Sendable {
   /// Downloads `url` to a temporary file the caller then owns, reporting bytes received.
   func fetch(_ url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws -> URL
+
+  /// The same, refusing a body over `expectedBytes` with `DownloadTooLarge`: a pinned file's
+  /// size is known, so a server sending more is not sending it. Nil takes any size, as
+  /// `fetch(_:progress:)` does.
+  ///
+  /// `URLSessionFetcher` and `HardenedFetcher` stop as soon as the response announces more, or
+  /// more has arrived, so an endless body never fills the disk. The default, for any other
+  /// fetcher, downloads whole and then measures: it refuses the file, not the bytes written.
+  func fetch(
+    _ url: URL, expectedBytes: Int64?, progress: @escaping @Sendable (Int64) -> Void
+  ) async throws -> URL
+}
+
+extension FileFetcher {
+  public func fetch(
+    _ url: URL, expectedBytes: Int64?, progress: @escaping @Sendable (Int64) -> Void
+  ) async throws -> URL {
+    let file = try await fetch(url, progress: progress)
+    guard let expectedBytes else { return file }
+    let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+    guard let size, size <= expectedBytes else {
+      try? FileManager.default.removeItem(at: file)
+      throw DownloadTooLarge(url: url, limit: expectedBytes)
+    }
+    return file
+  }
+}
+
+/// A download that announced or sent more than the bytes it was expected to hold, stopped
+/// there. What was written is deleted.
+public struct DownloadTooLarge: Error, Equatable, Sendable, LocalizedError {
+  public let url: URL
+  /// The most it was allowed, in bytes.
+  public let limit: Int64
+
+  public init(url: URL, limit: Int64) {
+    self.url = url
+    self.limit = limit
+  }
+
+  public var errorDescription: String? {
+    "The download from \(url.host() ?? url.absoluteString) was larger than the "
+      + "\(limit) bytes expected, so it stopped there."
+  }
 }
 
 /// A response that was not 2xx. Hugging Face answers 404 for a file missing at a revision.
@@ -29,7 +73,13 @@ public struct URLSessionFetcher: FileFetcher {
   public func fetch(_ url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws
     -> URL
   {
-    let delegate = DownloadDelegate(progress: progress)
+    try await fetch(url, expectedBytes: nil, progress: progress)
+  }
+
+  public func fetch(
+    _ url: URL, expectedBytes: Int64?, progress: @escaping @Sendable (Int64) -> Void
+  ) async throws -> URL {
+    let delegate = DownloadDelegate(progress: progress, limit: expectedBytes)
     let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     let task = session.downloadTask(with: url)
@@ -54,15 +104,21 @@ public struct URLSessionFetcher: FileFetcher {
 final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   private let progress: @Sendable (Int64) -> Void
   private let allowlist: HostAllowlist?
+  /// The most bytes the body may hold, nil for any.
+  private let limit: Int64?
   private let lock = NSLock()
   private var continuation: CheckedContinuation<URL, any Error>?
   /// A result that arrived before `attach`, held until the continuation shows up.
   private var pending: Result<URL, any Error>?
   private var finished = false
 
-  init(progress: @escaping @Sendable (Int64) -> Void, allowlist: HostAllowlist? = nil) {
+  init(
+    progress: @escaping @Sendable (Int64) -> Void, allowlist: HostAllowlist? = nil,
+    limit: Int64? = nil
+  ) {
     self.progress = progress
     self.allowlist = allowlist
+    self.limit = limit
   }
 
   /// Called before `task.resume()`, but a cancelled task can still complete first: if the
@@ -85,7 +141,21 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
     _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
   ) {
+    // The response's announced length (unknown is negative) or what has arrived: either over
+    // the limit stops the download before another byte lands.
+    if let limit, totalBytesWritten > limit || totalBytesExpectedToWrite > limit {
+      refuse(downloadTask, limit: limit)
+      return
+    }
     progress(totalBytesWritten)
+  }
+
+  /// Ends the fetch with `DownloadTooLarge` and cancels the task, whose own cancellation then
+  /// arrives second and is dropped. `URLSession` deletes the partial file.
+  private func refuse(_ task: URLSessionTask, limit: Int64) {
+    let url = task.originalRequest?.url ?? task.currentRequest?.url ?? URL(filePath: "/")
+    finish(.failure(DownloadTooLarge(url: url, limit: limit)))
+    task.cancel()
   }
 
   /// `request` is the redirect as `URLSession` resolved it, a relative `Location` already
@@ -144,6 +214,15 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
     {
       try? FileManager.default.removeItem(at: location)
       finish(.failure(HTTPStatusError(status: http.statusCode)))
+      return
+    }
+    // Measured again on disk: a body whose progress went unreported is held to the limit too.
+    if let limit,
+      let size = (try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+      Int64(size) > limit
+    {
+      try? FileManager.default.removeItem(at: location)
+      refuse(downloadTask, limit: limit)
       return
     }
     let kept = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

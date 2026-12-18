@@ -167,11 +167,28 @@ public actor AppleSpeechEngine: TranscriptionEngine {
   /// The locale a request runs in: the one asked for when the system offers it; else the
   /// same language in its likely region (French in France for "fr" or "fr-CH"), else any
   /// locale of that language; else English the same way. Nil only when there is no English.
+  ///
+  /// "The one asked for" is its language, script and region, nothing else: the Mac's own
+  /// locale carries its preferences as extensions (`en_GB@fw=mon` is `en-GB-u-fw-mon`,
+  /// `en_US@rg=frzzzz` a measurement region), which name no other way of speaking, and a
+  /// whole-identifier match would miss every offered locale and fall to the home region.
   static func resolve(_ requested: Locale, among supported: [Locale]) -> Locale? {
-    let wanted = requested.identifier(.bcp47)
-    if let exact = supported.first(where: { $0.identifier(.bcp47) == wanted }) { return exact }
+    if let exact = supported.first(where: { sameVariety($0.language, requested.language) }) {
+      return exact
+    }
     return closest(to: requested.language, among: supported)
       ?? closest(to: Locale.Language(identifier: "en"), among: supported)
+  }
+
+  /// Whether two languages are spoken alike: the same language, region and script, a script
+  /// left out read as the one the language implies there (zh-TW is zh-Hant-TW).
+  /// `Locale.Language`'s region is the language's own, not an `rg` override.
+  static func sameVariety(_ one: Locale.Language, _ other: Locale.Language) -> Bool {
+    func script(_ language: Locale.Language) -> Locale.Script? {
+      language.script ?? Locale.Language(identifier: language.maximalIdentifier).script
+    }
+    return one.languageCode == other.languageCode && one.region == other.region
+      && script(one) == script(other)
   }
 
   private static func closest(to language: Locale.Language, among supported: [Locale])
@@ -220,15 +237,15 @@ public actor AppleSpeechEngine: TranscriptionEngine {
     return transcriber
   }
 
-  /// Lets go of this app's oldest reserved locales when holding one more would be refused.
-  /// Before any module for `locale` asks for its assets: file transcription's and dictation's.
+  /// Lets go of this app's oldest reserved locales when holding one more would be refused,
+  /// and reserves `locale`. Before any module for `locale` asks for its assets: file
+  /// transcription's and dictation's.
+  ///
+  /// One at a time for the whole process (`LocaleReservations.shared`): two requests for
+  /// different new languages at the limit would otherwise both read the same reservations,
+  /// both release the same oldest locale, and the second's reservation would be refused.
   static func makeRoomForLocale(_ locale: Locale) async {
-    for held in localesToRelease(
-      reserved: await AssetInventory.reservedLocales, for: locale,
-      maximum: AssetInventory.maximumReservedLocales)
-    {
-      await AssetInventory.release(reservedLocale: held)
-    }
+    await LocaleReservations.shared.makeRoom(for: locale)
   }
 
   /// The locales to let go before `locale` can be used: none while this app holds fewer than

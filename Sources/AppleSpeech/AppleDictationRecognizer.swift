@@ -113,11 +113,14 @@ public struct AppleDictationRecognizer: DictationRecognizer {
         try Task.checkCancellation()
         // The results' own error over the analyzer's: a module that fails makes the analyzer's
         // waiting methods throw `CancellationError`, and that stands for it. A stream the
-        // deadline cancelled is not a failure: its text so far is the text.
-        if let error = Self.failure(results: failed, finalizing: finalizing) {
+        // deadline cancelled is not a failure: its text so far is the text. Finalizing alone
+        // failing after words were heard costs at most the last volatile stretch's final
+        // form, so the words are returned, as Cadence did.
+        let heard = await text.current
+        if let error = Self.failure(results: failed, finalizing: finalizing, heard: heard) {
           throw DictationError.recognitionFailed(error.localizedDescription)
         }
-        return await text.current
+        return heard
       },
       cancel: {
         input.finish()
@@ -128,12 +131,14 @@ public struct AppleDictationRecognizer: DictationRecognizer {
     )
   }
 
-  /// The failure a finish reports, if any: the results' error first, then the analyzer's, and
-  /// never a `CancellationError`, which here only says the stream was stopped.
-  static func failure(results: (any Error)?, finalizing: (any Error)?) -> (any Error)? {
-    for error in [results, finalizing] {
-      if let error, !(error is CancellationError) { return error }
-    }
+  /// The failure a finish reports, if any, never a `CancellationError`, which here only says
+  /// the stream was stopped: the results' error whatever was heard; the analyzer's failing to
+  /// finalize only when nothing was heard, since the words that did arrive are the dictation.
+  static func failure(results: (any Error)?, finalizing: (any Error)?, heard: String)
+    -> (any Error)?
+  {
+    if let results, !(results is CancellationError) { return results }
+    if let finalizing, !(finalizing is CancellationError), heard.isEmpty { return finalizing }
     return nil
   }
 

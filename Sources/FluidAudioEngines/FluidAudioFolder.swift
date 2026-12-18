@@ -7,13 +7,26 @@ import Foundation
 /// here moves, claims or deletes anything but the one model asked for.
 public enum FluidAudioFolder {
   /// Downloads the entry straight into `folder`, where FluidAudio's loaders and CLI find it.
-  /// Complete or `.incomplete`, with no weights check: the folder may hold files FluidAudio
-  /// wrote on another release, which the pinned hashes would call wrong.
+  ///
+  /// Parakeet v3, both precisions, through `ParakeetFileFetcher` and `HardenedFetcher`: every
+  /// file checked by size and SHA-256, those already there with the pinned bytes kept, any
+  /// other replaced. Every other entry (Parakeet Ultra and v2, the diarizers, the VAD) through
+  /// FluidAudio's own downloader, complete or `.incomplete` with no weights check, since the
+  /// folder may hold files FluidAudio wrote on another release, which the pinned hashes would
+  /// call wrong.
   public static func install(
     _ entry: ModelEntry, into folder: URL,
     progress: @escaping @Sendable (InstallProgress) -> Void
   ) async throws {
-    try await install(entry, into: folder, fetcher: FluidAudioFetcher(), progress: progress)
+    try await install(entry, into: folder, fetcher: fetcher(), progress: progress)
+  }
+
+  /// The fetcher `install` uses: Parakeet v3 file by file through `files`, the rest handed to
+  /// `fallback`, FluidAudio's downloader unless a test gives another.
+  static func fetcher(
+    files: any FileFetcher = HardenedFetcher.huggingFace, fallback: (any SDKFetcher)? = nil
+  ) -> ParakeetFileFetcher {
+    ParakeetFileFetcher(fetcher: files, fallback: fallback ?? FluidAudioFetcher())
   }
 
   /// The same, with the fetcher given: a test's stand-in for the network. The error names the
@@ -53,8 +66,9 @@ public enum FluidAudioFolder {
   /// vocabulary (`ParakeetFileFetcher.files(for:)`), not the root's `config.json`, which its
   /// loader never reads and which a copy from an earlier commit holds as `{}`. For the other
   /// entries, their pinned weights. The first check of a 480 MB model takes seconds; `cache`
-  /// remembers each hash by the file's path, size and modification date, so a check with the
-  /// files unchanged reads their attributes alone. Run it off the main thread.
+  /// remembers each hash by the file's path, size, modification date, inode and status-change
+  /// date, so a check with the files unchanged reads their attributes alone. Run it off the
+  /// main thread.
   public static func verifiedRoot(
     for entry: ModelEntry, in root: URL, cache: inout FileHashCache
   ) -> URL? {

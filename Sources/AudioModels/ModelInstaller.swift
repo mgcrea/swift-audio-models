@@ -265,8 +265,12 @@ public struct ModelInstaller: Sendable {
     progress: @escaping @Sendable (Int64) -> Void
   ) async throws -> URL {
     do {
-      return try await fetcher.fetch(source.url(for: file), progress: progress)
+      return try await fetcher.fetch(
+        source.url(for: file), expectedBytes: file.bytes, progress: progress)
     } catch let error as HTTPStatusError where error.status == 404 {
+      throw ModelInstallError.fileMismatch(path: file.path, repo: source.repo)
+    } catch is DownloadTooLarge {
+      // More than the pinned size is not the pinned file.
       throw ModelInstallError.fileMismatch(path: file.path, repo: source.repo)
     } catch {
       throw Self.fetchError(error)

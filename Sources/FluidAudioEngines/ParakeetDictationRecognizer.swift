@@ -20,9 +20,16 @@ import SpeechTranscription
 /// **It never downloads.** `ParakeetEngine` loads from an installed folder and refuses one that
 /// lacks a file: `warmUp` and `finish` then throw `DictationError.modelMissing`.
 ///
-/// **Failures are thrown, not turned into empty text.** A live pass that fails stops the live
-/// passes (the partials stay at the last guess) and the final pass runs regardless: its error,
-/// if it fails too, is what `finish` throws.
+/// **Failures are thrown, not turned into empty text.** A live pass that fails is tried again
+/// on the next tick, as Cadence did, so one bad pass does not freeze the partials for the rest
+/// of the dictation. The live passes stop for good when the model is missing or fails to load,
+/// which would otherwise load it again twice a second, or after three failures in a row; the
+/// partials then stay at the last guess. The final pass runs regardless: its error, if it fails
+/// too, is what `finish` throws.
+///
+/// **`finish` heeds the caller's cancellation.** Cancelled before the final pass, it runs none;
+/// cancelled during it, it publishes nothing. Either way the partials end and it throws
+/// `CancellationError`.
 public actor ParakeetDictationRecognizer: DictationRecognizer {
   public static let sampleRate: Double = 16_000
 
@@ -38,6 +45,15 @@ public actor ParakeetDictationRecognizer: DictationRecognizer {
     self.init(
       prepare: { try await engine.prepare() },
       transcribe: { samples in
+        // Loaded first, apart, so a pass can tell a model that does not load from one pass
+        // that failed: the first ends the live passes, the second is tried again.
+        do {
+          try await engine.prepare()
+        } catch let error as CancellationError {
+          throw error
+        } catch {
+          throw LoadFailure(underlying: error)
+        }
         let request = TranscriptionRequest(
           audio: .samples(samples, sampleRate: Int(Self.sampleRate)),
           expectedLanguages: expectedLanguages)
@@ -112,6 +128,7 @@ public actor ParakeetDictationRecognizer: DictationRecognizer {
   static func reported(_ error: any Error, loading: Bool) -> any Error {
     switch error {
     case is CancellationError, is DictationError: error
+    case let failure as LoadFailure: reported(failure.underlying, loading: true)
     case FluidAudioEngineError.notInstalled(let name): DictationError.modelMissing(name)
     default:
       loading
@@ -119,11 +136,28 @@ public actor ParakeetDictationRecognizer: DictationRecognizer {
         : DictationError.recognitionFailed(error.localizedDescription)
     }
   }
+
+  /// Whether a failed live pass should end the live passes rather than be tried again: the
+  /// model is missing or did not load, and loading it again twice a second would fail the
+  /// same way.
+  static func endsLivePasses(_ error: any Error) -> Bool {
+    switch reported(error, loading: false) {
+    case DictationError.modelMissing, DictationError.modelFailedToLoad: true
+    default: false
+    }
+  }
+
+  /// The model failing to load inside a pass, told apart from the pass failing.
+  struct LoadFailure: Error {
+    let underlying: any Error
+  }
 }
 
 private actor ParakeetDictationRun {
   /// Under a quarter of a second of new audio is not worth a pass.
   private static let minimumNewSamples = Int(ParakeetDictationRecognizer.sampleRate / 4)
+  /// Live passes failing this many times in a row end the live passes.
+  static let maximumFailedPasses = 3
 
   private let transcribe: ParakeetDictationRecognizer.Transcribe
   private let liveInterval: Duration
@@ -148,13 +182,24 @@ private actor ParakeetDictationRun {
     let interval = liveInterval
     live = Task { [weak self] in
       var transcribed = 0
+      var failures = 0
       while !Task.isCancelled {
         try? await Task.sleep(for: interval)
         guard let self, !Task.isCancelled else { return }
-        // A failed pass ends the live passes: a model that cannot load would otherwise be
-        // loaded again twice a second. The final pass still runs and reports it.
-        guard let covered = await self.pass(after: transcribed) else { return }
-        transcribed = covered
+        switch await self.pass(after: transcribed) {
+        case .success(let covered):
+          transcribed = covered
+          failures = 0
+        case .failure(let error):
+          // Tried again on the next tick, over the same audio and whatever came since, unless
+          // the model cannot load or it keeps failing. The final pass still runs and reports.
+          failures += 1
+          if ParakeetDictationRecognizer.endsLivePasses(error)
+            || failures >= Self.maximumFailedPasses
+          {
+            return
+          }
+        }
       }
     }
   }
@@ -170,7 +215,17 @@ private actor ParakeetDictationRun {
     let heard = audio
     audio = []
     defer { partials.finish() }
-    let text = try await transcribeWhole(heard)
+    // The caller's task: an actor method runs in it. Cancelled, no pass runs, and a pass it
+    // was cancelled during publishes nothing, whatever the model made of the cancellation.
+    try Task.checkCancellation()
+    let text: String
+    do {
+      text = try await transcribeWhole(heard)
+    } catch {
+      if Task.isCancelled { throw CancellationError() }
+      throw error
+    }
+    try Task.checkCancellation()
     partials.yield(text)
     return text
   }
@@ -187,13 +242,18 @@ private actor ParakeetDictationRun {
     audio += chunk
   }
 
-  /// One live pass, returning how many samples it covered, or nil when it failed.
-  private func pass(after transcribed: Int) async -> Int? {
-    guard audio.count >= transcribed + Self.minimumNewSamples else { return transcribed }
+  /// One live pass: how many samples it covered, or why it failed.
+  private func pass(after transcribed: Int) async -> Result<Int, any Error> {
+    guard audio.count >= transcribed + Self.minimumNewSamples else { return .success(transcribed) }
     let heard = audio
-    guard let text = try? await transcribeWhole(heard) else { return nil }
+    let text: String
+    do {
+      text = try await transcribeWhole(heard)
+    } catch {
+      return .failure(error)
+    }
     if !Task.isCancelled, !text.isEmpty { partials.yield(text) }
-    return heard.count
+    return .success(heard.count)
   }
 
   private func transcribeWhole(_ samples: [Float]) async throws -> String {

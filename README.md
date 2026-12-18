@@ -40,10 +40,12 @@ layout and revision marker, so an install `FluidAudioFetcher` made stays ready. 
 `fallback: FluidAudioFetcher()` it hands the other FluidAudio models to FluidAudio.
 `FluidAudioFolder.verifiedRoot(for:in:cache:)` accepts a copy in FluidAudio's own folder
 (`~/Library/Application Support/FluidAudio/Models`) only when every file its loader reads
-matches the pin, hashing once and remembering each file by size and date in a `FileHashCache`
-the app saves; it never writes there. The engines load only from an installed folder
+matches the pin, hashing once and remembering each file by size, dates and inode in a
+`FileHashCache` the app saves; it never writes there. The engines load only from an installed folder
 and never download. `FluidAudioFolder` installs an entry straight into a user's own folder in
-FluidAudio's layout, for tools that read it there, with no claims and no sweep.
+FluidAudio's layout, for tools that read it there, with no claims and no sweep: Parakeet v3
+through `ParakeetFileFetcher`, keeping files already there with the pinned bytes, the rest
+through FluidAudio's downloader.
 `FluidAudioFetcher` pins FluidAudio's revisions for the whole process, so an app builds its
 installer before any engine prepares. `HuggingFaceCache` reads Hugging Face's own cache
 (`~/.cache/huggingface/hub`, huggingface_hub's layout) and never writes it: `folder(for:)` is the

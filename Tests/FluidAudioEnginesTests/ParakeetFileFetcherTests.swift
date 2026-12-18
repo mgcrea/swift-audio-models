@@ -211,6 +211,58 @@ struct ParakeetFileFetcherTests {
     #expect(HubStub.requests.isEmpty)
   }
 
+  /// Each file is asked for with its pinned size as the most the body may hold.
+  @Test func eachFileIsCappedAtItsPinnedSize() async throws {
+    let files = MemoryFetcher(serving: Self.contents, under: pin)
+    try await ParakeetFileFetcher(
+      fetcher: files, fallback: nil, layouts: [source: Self.layout()]
+    ).fetch(source, into: temp.url) { _, _ in }
+    let expected = Dictionary(
+      uniqueKeysWithValues: Self.layout().files.map { (resolveURL($0.path), $0.bytes) })
+    #expect(files.asked.count == expected.count)
+    for (url, cap) in files.asked { #expect(cap == expected[url], "\(url)") }
+  }
+
+  /// A body longer than the pinned file is stopped by the fetcher and reported as the
+  /// mismatch it is.
+  @Test func aFileLargerThanPinnedFailsTheDownload() async throws {
+    let path = "parakeet_vocab.json"
+    serveHub(override: [path: Self.contents[path]! + Data(repeating: 0x20, count: 1 << 16)])
+    await #expect(throws: ModelInstallError.fileMismatch(path: path, repo: pin.repo)) {
+      try await fetcher().fetch(source, into: temp.url) { _, _ in }
+    }
+  }
+
+  /// Into a folder already holding part of the model, as FluidAudio's own may: a file with the
+  /// pinned bytes is kept and not asked for, a wrong one is replaced, and a marker naming
+  /// another commit gives way to this one's.
+  @Test func filesAlreadyThereAreKeptOrReplaced() async throws {
+    serveHub()
+    let directory = temp.url.appending(path: "parakeet-tdt-0.6b-v3")
+    let kept = "Decoder.mlmodelc/model.mil"
+    let wrong = "Preprocessor.mlmodelc/model.mil"
+    for (path, data) in [(kept, Self.contents[kept]!), (wrong, Data("stale".utf8))] {
+      let url = directory.appending(path: path)
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try data.write(to: url)
+    }
+    try Data("0000000000000000000000000000000000000000\n".utf8)
+      .write(to: directory.appending(path: ".fluidaudio-revision"))
+
+    try await fetcher().fetch(source, into: temp.url) { _, _ in }
+
+    let asked = Set(HubStub.requests.map(\.url))
+    #expect(!asked.contains(resolveURL(kept)))
+    #expect(asked.contains(resolveURL(wrong)))
+    for (path, data) in Self.contents {
+      #expect(try Data(contentsOf: directory.appending(path: path)) == data, "\(path)")
+    }
+    let marker = try String(
+      contentsOf: directory.appending(path: ".fluidaudio-revision"), encoding: .utf8)
+    #expect(marker == pin.revision + "\n")
+  }
+
   /// An install `FluidAudioFetcher` made keeps its place: same id, revision and folder, so the
   /// store reads it as ready whichever fetcher the app now registers.
   @Test @MainActor func anInstallAlreadyInTheStoreStaysReady() throws {
@@ -229,6 +281,47 @@ struct ParakeetFileFetcherTests {
       defaults: UserDefaults(suiteName: "FluidAudioEnginesTests-\(UUID().uuidString)")!)
     store.refresh()
     #expect(store.state(of: entry) == .ready(target))
+  }
+}
+
+/// `FluidAudioFolder.install` into a folder of the user's: Parakeet v3, both precisions, goes
+/// file by file through the package's own fetcher, never FluidAudio's downloader; the rest goes
+/// to FluidAudio's.
+@Suite("FluidAudio folder install routing")
+struct FluidAudioFolderInstallTests {
+  let temp = TempDir()
+
+  /// The public install's own fetcher, with the network and FluidAudio's downloader stood in.
+  private func install(_ entry: ModelEntry) async throws -> (MemoryFetcher, RecordingFetcher) {
+    let files = MemoryFetcher(serving: [:], under: ModelEntry.parakeetV3Pin)
+    let fallback = RecordingFetcher()
+    let fetcher = FluidAudioFolder.fetcher(files: files, fallback: fallback)
+    await #expect(throws: (any Error).self) {
+      try await FluidAudioFolder.install(entry, into: temp.url, fetcher: fetcher) { _ in }
+    }
+    return (files, fallback)
+  }
+
+  @Test(arguments: [ModelEntry.parakeetV3, .parakeetV3Int4])
+  func parakeetV3GoesThroughTheHardenedFetcher(entry: ModelEntry) async throws {
+    let (files, fallback) = try await install(entry)
+    let pin = try #require(entry.sdk?.pins.first)
+    let first = try #require(files.asked.first?.0)
+    #expect(first.host() == "huggingface.co")
+    #expect(first.path().hasPrefix("/\(pin.repo)/resolve/\(pin.revision)/"))
+    #expect(fallback.fetched.isEmpty)
+  }
+
+  @Test(arguments: [ModelEntry.parakeetUltra, .parakeetV2, .pyannoteDiarizer])
+  func otherModelsGoToFluidAudiosDownloader(entry: ModelEntry) async throws {
+    let files = MemoryFetcher(serving: [:], under: ModelEntry.parakeetV3Pin)
+    let fallback = RecordingFetcher()
+    try await FluidAudioFolder.install(
+      entry, into: temp.url,
+      fetcher: FluidAudioFolder.fetcher(files: files, fallback: fallback)
+    ) { _ in }
+    #expect(fallback.fetched == [entry.sdk!])
+    #expect(files.asked.isEmpty)
   }
 }
 
@@ -416,6 +509,38 @@ private final class RecordingFetcher: SDKFetcher, @unchecked Sendable {
 
   func isComplete(_ source: SDKSource, at folder: URL) -> Bool {
     lock.withLock { sources.contains(source) }
+  }
+}
+
+/// Serves files by their path in the repository from memory, recording each URL asked and the
+/// size it was capped at. A path it does not hold fails as a 404 would.
+final class MemoryFetcher: FileFetcher, @unchecked Sendable {
+  private let contents: [String: Data]
+  private let prefix: String
+  private let lock = NSLock()
+  private var requests: [(URL, Int64?)] = []
+  var asked: [(URL, Int64?)] { lock.withLock { requests } }
+
+  init(serving contents: [String: Data], under pin: SDKSource.Pin) {
+    self.contents = contents
+    prefix = "/\(pin.repo)/resolve/\(pin.revision)/"
+  }
+
+  func fetch(_ url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws -> URL {
+    try await fetch(url, expectedBytes: nil, progress: progress)
+  }
+
+  func fetch(
+    _ url: URL, expectedBytes: Int64?, progress: @escaping @Sendable (Int64) -> Void
+  ) async throws -> URL {
+    lock.withLock { requests.append((url, expectedBytes)) }
+    let path = url.path(percentEncoded: false)
+    guard path.hasPrefix(prefix), let data = contents[String(path.dropFirst(prefix.count))] else {
+      throw HTTPStatusError(status: 404)
+    }
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try data.write(to: file)
+    return file
   }
 }
 

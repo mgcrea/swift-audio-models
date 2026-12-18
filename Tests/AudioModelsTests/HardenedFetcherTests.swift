@@ -30,9 +30,83 @@ struct HardenedFetcherTests {
       "https://evilhf.co/x", "https://huggingface.co.evil.example/x",
       "https://cdn-lfs.huggingface.co/x", "https://user:pw@huggingface.co/x",
       "https://huggingface.co:8443/x", "ftp://huggingface.co/x", "file:///etc/hosts",
+      // Percent-encoded hosts that end in `.hf.co` once decoded, and malformed ones.
+      "https://evil.com%00.hf.co/x", "https://evil.com%2F.hf.co/x", "https://evil.com%23.hf.co/x",
+      "https://evil.com%09.hf.co/x", "https://.hf.co/", "https://a..hf.co/x",
+      "https://cdn.hf.co./x", "https://-cdn.hf.co/x", "https://cdn-.hf.co/x",
+      "https://cdn_lfs.hf.co/x", "https://[::1]/x",
     ]
     for string in allowed { #expect(HostAllowlist.huggingFace.allows(url(string)), "\(string)") }
     for string in refused { #expect(!HostAllowlist.huggingFace.allows(url(string)), "\(string)") }
+  }
+
+  @Test func aHostnameIsLettersDigitsAndHyphensInLabels() {
+    for host in ["huggingface.co", "us.aws.cdn.hf.co", "a.b", "x1-2y.hf.co"] {
+      #expect(HostAllowlist.isHostname(host), "\(host)")
+    }
+    let long = String(repeating: "a", count: 64) + ".hf.co"
+    for host in ["", ".", "a.", ".a", "a..b", "-a.b", "a-.b", "A.b", "a%2eb", "a b", long] {
+      #expect(!HostAllowlist.isHostname(host), "\(host)")
+    }
+  }
+
+  // MARK: The size limit
+
+  @Test func aBodyWithinTheExpectedBytesIsKept() async throws {
+    let start = url("https://huggingface.co/\(id)/resolve/abc/weight.bin")
+    HostStub.serve(start, .data(Data(repeating: 7, count: 10)))
+    let file = try await fetcher.fetch(start, expectedBytes: 10) { _ in }
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try Data(contentsOf: file).count == 10)
+  }
+
+  /// A server sending more than the pinned size is stopped with a typed error, after a
+  /// redirect too, and the error names the URL asked for.
+  @Test func aBodyOverTheExpectedBytesIsRefused() async throws {
+    let start = url("https://huggingface.co/\(id)/resolve/abc/weight.bin")
+    let cdn = url("https://us.aws.cdn.hf.co/xet-bridge-us/\(id)")
+    HostStub.serve(start, .redirect(302, cdn.absoluteString))
+    HostStub.serve(cdn, .data(Data(repeating: 7, count: 4096)))
+    await #expect(throws: DownloadTooLarge(url: start, limit: 100)) {
+      _ = try await fetcher.fetch(start, expectedBytes: 100) { _ in }
+    }
+  }
+
+  /// A response that announces more than allowed is refused from its length alone.
+  @Test func anAnnouncedLengthOverTheExpectedBytesIsRefused() async throws {
+    let start = url("https://huggingface.co/\(id)/resolve/abc/weight.bin")
+    HostStub.serve(start, .data(Data(repeating: 7, count: 10), announced: 1 << 40))
+    await #expect(throws: DownloadTooLarge(url: start, limit: 10)) {
+      _ = try await fetcher.fetch(start, expectedBytes: 10) { _ in }
+    }
+  }
+
+  @Test func theURLSessionFetcherHoldsTheLimitToo() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [HostStub.self]
+    let plain = URLSessionFetcher(configuration: configuration)
+    let start = url("https://example.org/\(id)/weight.bin")
+    HostStub.serve(start, .data(Data(repeating: 7, count: 4096)))
+    await #expect(throws: DownloadTooLarge(url: start, limit: 100)) {
+      _ = try await plain.fetch(start, expectedBytes: 100) { _ in }
+    }
+    let file = try await plain.fetch(start, expectedBytes: nil) { _ in }
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try Data(contentsOf: file).count == 4096)
+  }
+
+  /// A fetcher of the app's own gets the limit from the protocol's default: the file is
+  /// measured once downloaded, and deleted when over.
+  @Test func anyOtherFetcherIsMeasuredAfterwards() async throws {
+    let served = ServedFetcher(Data(repeating: 1, count: 64))
+    let start = url("https://example.org/\(id)")
+    await #expect(throws: DownloadTooLarge(url: start, limit: 63)) {
+      _ = try await served.fetch(start, expectedBytes: 63) { _ in }
+    }
+    #expect(!FileManager.default.fileExists(atPath: served.lastFile!.path(percentEncoded: false)))
+    let kept = try await served.fetch(start, expectedBytes: 64) { _ in }
+    defer { try? FileManager.default.removeItem(at: kept) }
+    #expect(FileManager.default.fileExists(atPath: kept.path(percentEncoded: false)))
   }
 
   /// Hugging Face answers a file Git keeps itself with a 307 to a relative path on its own
@@ -190,6 +264,60 @@ struct FileHashCacheTests {
     #expect(try cache.sha256(of: url) != before)
   }
 
+  /// Another file moved over it, of the same size and with its date set to the old one's: a
+  /// new inode, so it is hashed again.
+  @Test func aFileReplacedWithItsDateRestoredIsHashedAgain() throws {
+    let url = try file([1, 2, 3])
+    var cache = FileHashCache()
+    let before = try cache.sha256(of: url)
+    let date = try #require(
+      try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+    let other = temp.url.appending(path: "other.bin")
+    try Data([9, 9, 9]).write(to: other)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: other.path)
+    _ = try FileManager.default.replaceItemAt(url, withItemAt: other)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    #expect(try cache.sha256(of: url) != before)
+  }
+
+  /// Rewritten in place, same inode and size, its date set back: the status-change date moved,
+  /// so it is hashed again.
+  @Test func aFileRewrittenInPlaceWithItsDateRestoredIsHashedAgain() throws {
+    let url = try file([1, 2, 3])
+    var cache = FileHashCache()
+    let before = try cache.sha256(of: url)
+    let date = try #require(
+      try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.write(contentsOf: Data([7, 7, 7]))
+    try handle.close()
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    #expect(try cache.sha256(of: url) != before)
+  }
+
+  /// A cache saved before the inode was kept still decodes; its records are hashed once more,
+  /// then answered from memory.
+  @Test func aCacheSavedWithoutInodesDecodesAndHashesOnce() throws {
+    let url = try file([1, 2, 3])
+    let key = url.standardizedFileURL.path(percentEncoded: false)
+    let modified = try #require(
+      try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    ).timeIntervalSinceReferenceDate
+    let saved = try JSONSerialization.data(withJSONObject: [
+      "records": [key: ["bytes": 3, "modified": modified, "sha256": "stale"]]
+    ])
+    var cache = try JSONDecoder().decode(FileHashCache.self, from: saved)
+    #expect(cache.count == 1)
+    let count = Count()
+    let hashing: (URL) throws -> String = {
+      count.value += 1
+      return try FileDigest.sha256(of: $0)
+    }
+    #expect(try cache.sha256(of: url, hashing: hashing) != "stale")
+    _ = try cache.sha256(of: url, hashing: hashing)
+    #expect(count.value == 1)
+  }
+
   @Test func aMissingFileThrows() {
     var cache = FileHashCache()
     #expect(throws: (any Error).self) {
@@ -204,7 +332,8 @@ struct FileHashCacheTests {
 /// HTTP client does, and the delegate then judges the result.
 final class HostStub: URLProtocol, @unchecked Sendable {
   enum Route {
-    case data(Data)
+    /// A body, with the length the response announces, its own by default.
+    case data(Data, announced: Int? = nil)
     case redirect(Int, String, setCookie: String? = nil)
   }
 
@@ -235,10 +364,10 @@ final class HostStub: URLProtocol, @unchecked Sendable {
       return Self.routes[url.absoluteString]
     }
     switch route {
-    case .data(let data)?:
+    case .data(let data, let announced)?:
       let response = HTTPURLResponse(
         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-        headerFields: ["Content-Length": "\(data.count)"])!
+        headerFields: ["Content-Length": "\(announced ?? data.count)"])!
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       client?.urlProtocol(self, didLoad: data)
       client?.urlProtocolDidFinishLoading(self)
@@ -260,4 +389,22 @@ final class HostStub: URLProtocol, @unchecked Sendable {
   }
 
   override func stopLoading() {}
+}
+
+/// A `FileFetcher` with only the required method, as an app's own would be: each fetch writes
+/// the same bytes to a new temporary file.
+private final class ServedFetcher: FileFetcher, @unchecked Sendable {
+  private let data: Data
+  private let lock = NSLock()
+  private var last: URL?
+  var lastFile: URL? { lock.withLock { last } }
+
+  init(_ data: Data) { self.data = data }
+
+  func fetch(_ url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws -> URL {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try data.write(to: file)
+    lock.withLock { last = file }
+    return file
+  }
 }
