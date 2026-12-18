@@ -50,7 +50,9 @@ import PackageDescription
 //
 // `FluidAudioEngines` is FluidAudio's models as entries (Parakeet for transcription, pyannote
 // and Nemotron for diarization), each pinned to a commit, the `SDKFetcher` that has FluidAudio
-// download them, and the `SpeechTranscription` engines that run them from an installed folder
+// download them, `ParakeetFileFetcher`, which downloads Parakeet itself through AudioModels'
+// `HardenedFetcher` rather than FluidAudio's downloader (which reads tokens, a host and proxies
+// from the environment), and the `SpeechTranscription` engines that run them from an installed folder
 // and never download (copied from Cadence's CadenceEngines at 3edbb15), with
 // `ParakeetDictationRecognizer` for dictation on a `ParakeetEngine`. The only target that
 // imports FluidAudio, which is pinned exactly: its folder names, markers and loaders are what
