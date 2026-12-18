@@ -6,6 +6,16 @@ import Foundation
 /// installer stages. The folder is a models root to FluidAudio: each model lands in it under
 /// FluidAudio's own folder name, with the markers its loaders read, so the engines load it from
 /// there without a download.
+///
+/// **Pinning the commit is all this controls.** FluidAudio's own downloader (0.18.4, read
+/// 2026-12-18) still takes its host from `REGISTRY_URL` / `MODEL_REGISTRY_URL`, sends `HF_TOKEN`,
+/// `HUGGING_FACE_HUB_TOKEN` or `HUGGINGFACEHUB_API_TOKEN` as a bearer header when the process
+/// environment has one (`HFClient.authorizedRequest`), follows a `Link` header's next page to
+/// whatever URL it names (`HFClient.nextPageURL`), and takes proxies from `https_proxy` /
+/// `http_proxy`. An app launched from a shell inherits all of these. Armada clears them by
+/// changing process-wide state (`unsetenv`, `ModelHub.offlineMode`), which races other loads.
+/// `ParakeetFileFetcher` downloads Parakeet v3 without it, through `HardenedFetcher`, and
+/// hands every other entry to this one when given it as its fallback.
 public struct FluidAudioFetcher: SDKFetcher {
   /// The key an app registers this fetcher under, and every FluidAudio entry's `SDKSource.sdk`.
   public static let sdk = "fluidaudio"

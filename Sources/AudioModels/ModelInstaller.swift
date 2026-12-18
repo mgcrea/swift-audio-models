@@ -293,10 +293,7 @@ public struct ModelInstaller: Sendable {
   }
 
   static func verify(_ url: URL, against file: ModelFile, repo: String) throws {
-    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-    guard size == file.bytes, try FileDigest.sha256(of: url) == file.sha256 else {
-      throw ModelInstallError.fileMismatch(path: file.path, repo: repo)
-    }
+    try file.verify(url, repo: repo)
   }
 
   private static func mappingDiskFull(_ body: () throws -> Void) throws {
@@ -334,9 +331,22 @@ public struct ModelInstaller: Sendable {
   }
 }
 
+extension ModelFile {
+  /// Checks the file at `url` is this one, by size and then SHA-256, throwing
+  /// `ModelInstallError.fileMismatch` naming it and `repo` when it is not. The size is read
+  /// first, so a file of the wrong size is never hashed.
+  public func verify(_ url: URL, repo: String) throws {
+    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+    guard size == bytes, try FileDigest.sha256(of: url) == sha256 else {
+      throw ModelInstallError.fileMismatch(path: path, repo: repo)
+    }
+  }
+}
+
 /// SHA-256 of a file, read in 4 MB chunks so a 378 MB weight file is never in memory whole.
-enum FileDigest {
-  static func sha256(of url: URL) throws -> String {
+public enum FileDigest {
+  /// 64 lowercase hex characters.
+  public static func sha256(of url: URL) throws -> String {
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
     var hasher = SHA256()

@@ -26,11 +26,22 @@ claim names is ever deleted. `store.refresh()` picks up what the other app chang
 still there for an app with a folder of its own. A model id and an app's folder name never
 change: either change orphans installed models.
 
-Parakeet, the diarizers and Whisper are downloaded by their SDKs. Their entries carry an
-`SDKSource`: the repositories to read, each pinned to a commit, and the weights checked by
-size and SHA-256 once the SDK is done. The app registers a fetcher per SDK
+The diarizers, Whisper and Parakeet Ultra and v2 are downloaded by their SDKs. Their entries
+carry an `SDKSource`: the repositories to read, each pinned to a commit, and the weights checked
+by size and SHA-256 once the SDK is done. The app registers a fetcher per SDK
 (`ModelInstaller(sdkFetchers:)`), so `AudioModels` never imports one, and the installed folder
-is staged, claimed and swept like any other. The engines load only from an installed folder
+is staged, claimed and swept like any other. Parakeet v3, both precisions, can skip
+FluidAudio's downloader, which takes its host, a token and proxies from the environment:
+`ParakeetFileFetcher`, registered under `FluidAudioFetcher.sdk`, fetches every file FluidAudio
+would at the pinned commit (`ParakeetFiles`, listed by `Scripts/list_hf_files.py`, each checked
+by size and SHA-256) through `HardenedFetcher`, which reaches only `huggingface.co` and
+`*.hf.co` over HTTPS, sends no token or cookie and takes no proxy, and writes FluidAudio's
+layout and revision marker, so an install `FluidAudioFetcher` made stays ready. Given
+`fallback: FluidAudioFetcher()` it hands the other FluidAudio models to FluidAudio.
+`FluidAudioFolder.verifiedRoot(for:in:cache:)` accepts a copy in FluidAudio's own folder
+(`~/Library/Application Support/FluidAudio/Models`) only when every file its loader reads
+matches the pin, hashing once and remembering each file by size and date in a `FileHashCache`
+the app saves; it never writes there. The engines load only from an installed folder
 and never download. `FluidAudioFolder` installs an entry straight into a user's own folder in
 FluidAudio's layout, for tools that read it there, with no claims and no sweep.
 `FluidAudioFetcher` pins FluidAudio's revisions for the whole process, so an app builds its

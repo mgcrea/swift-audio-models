@@ -47,16 +47,22 @@ public struct URLSessionFetcher: FileFetcher {
 /// Bridges one `URLSessionDownloadTask` to structured concurrency. A session (not a task)
 /// delegate, created fresh per fetch so each download's progress reaches only its own caller.
 /// Internal rather than private so a test can deliver a completion before `attach`.
+///
+/// With an allowlist (`HardenedFetcher`), it also checks every redirect and refuses every
+/// authentication challenge but the server's certificate; without one it follows redirects
+/// and handles challenges as `URLSession` does by default.
 final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   private let progress: @Sendable (Int64) -> Void
+  private let allowlist: HostAllowlist?
   private let lock = NSLock()
   private var continuation: CheckedContinuation<URL, any Error>?
   /// A result that arrived before `attach`, held until the continuation shows up.
   private var pending: Result<URL, any Error>?
   private var finished = false
 
-  init(progress: @escaping @Sendable (Int64) -> Void) {
+  init(progress: @escaping @Sendable (Int64) -> Void, allowlist: HostAllowlist? = nil) {
     self.progress = progress
+    self.allowlist = allowlist
   }
 
   /// Called before `task.resume()`, but a cancelled task can still complete first: if the
@@ -80,6 +86,51 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
   ) {
     progress(totalBytesWritten)
+  }
+
+  /// `request` is the redirect as `URLSession` resolved it, a relative `Location` already
+  /// made absolute against `response`'s URL; resolved again here in case it is not, so a
+  /// relative redirect is judged on the host that sent it. A refused redirect fails the fetch
+  /// at once and is not asked; one allowed goes without any private header.
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    guard let allowlist else { return completionHandler(request) }
+    let target = request.url.flatMap { URL(string: $0.absoluteString, relativeTo: response.url) }?
+      .absoluteURL
+    guard let target, allowlist.allows(target) else {
+      let refused = target ?? request.url ?? response.url ?? URL(filePath: "/")
+      finish(.failure(HardenedFetchError.redirectRefused(refused)))
+      completionHandler(nil)
+      task.cancel()
+      return
+    }
+    var allowed = request
+    allowed.url = target
+    allowed.httpShouldHandleCookies = false
+    for header in HardenedFetcher.privateHeaders {
+      allowed.setValue(nil, forHTTPHeaderField: header)
+    }
+    completionHandler(allowed)
+  }
+
+  /// The server's certificate is checked as usual; any other challenge (a password, a client
+  /// certificate) is refused when an allowlist is set, so nothing of the user's is offered.
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+    completionHandler:
+      @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?)
+      -> Void
+  ) {
+    let isServerTrust =
+      challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+    if allowlist == nil || isServerTrust {
+      completionHandler(.performDefaultHandling, nil)
+    } else {
+      completionHandler(.cancelAuthenticationChallenge, nil)
+    }
   }
 
   /// Runs synchronously, before this delegate call returns: `location` is a file in
