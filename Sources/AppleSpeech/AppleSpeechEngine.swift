@@ -202,12 +202,7 @@ public actor AppleSpeechEngine: TranscriptionEngine {
   private static func installedTranscriber(
     for locale: Locale, progress: ProgressSink = .ignore
   ) async throws -> SpeechTranscriber {
-    for held in localesToRelease(
-      reserved: await AssetInventory.reservedLocales, for: locale,
-      maximum: AssetInventory.maximumReservedLocales)
-    {
-      await AssetInventory.release(reservedLocale: held)
-    }
+    await makeRoomForLocale(locale)
     let transcriber = makeTranscriber(for: locale)
     if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
       let observation = request.progress.observe(\.fractionCompleted) { reported, _ in
@@ -223,6 +218,17 @@ public actor AppleSpeechEngine: TranscriptionEngine {
       try Task.checkCancellation()
     }
     return transcriber
+  }
+
+  /// Lets go of this app's oldest reserved locales when holding one more would be refused.
+  /// Before any module for `locale` asks for its assets: file transcription's and dictation's.
+  static func makeRoomForLocale(_ locale: Locale) async {
+    for held in localesToRelease(
+      reserved: await AssetInventory.reservedLocales, for: locale,
+      maximum: AssetInventory.maximumReservedLocales)
+    {
+      await AssetInventory.release(reservedLocale: held)
+    }
   }
 
   /// The locales to let go before `locale` can be used: none while this app holds fewer than

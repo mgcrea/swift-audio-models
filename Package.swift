@@ -32,17 +32,27 @@ import PackageDescription
 // `SpeechTranscription` is speech to text behind one protocol: the engine contract and the
 // types around it, Foundation only but for the AVFoundation format and buffers a live session
 // takes and NaturalLanguage to read a transcript's language, so an app can talk about
-// transcription without linking an engine.
+// transcription without linking an engine. Dictation's contract is here too
+// (`DictationRecognizer`, `LiveDictation`, `DictationError`), moved from Cadence's
+// CadenceEngines so Drakar and Cadence share one.
 //
 // `AppleSpeech` is Apple's on-device speech recognition as an engine for it: nothing downloads
 // but each language's assets, which macOS installs on first use and shares with every app.
 // Copied from Cadence's CadenceEngines at 824d462, without diarization. Apple frameworks only,
-// and no AudioModels: there is no model file to pin.
+// and no AudioModels: there is no model file to pin. `AppleDictationRecognizer` is dictation on
+// the same analyzer, with Armada's contextual strings.
+//
+// `VoiceIO` is the microphone for a dictation or a recording (`DictationCapture`): permission,
+// a start that a stop made while the prompt was up cancels, each buffer converted on the
+// audio thread (`TapPipe`), and its level, which `SilenceDetector` turns into an end. Moved
+// from Cadence. Apple frameworks only and no other target: its failures carry no words, so
+// each app says them in its own name.
 //
 // `FluidAudioEngines` is FluidAudio's models as entries (Parakeet for transcription, pyannote
 // and Nemotron for diarization), each pinned to a commit, the `SDKFetcher` that has FluidAudio
 // download them, and the `SpeechTranscription` engines that run them from an installed folder
-// and never download (copied from Cadence's CadenceEngines at 3edbb15). The only target that
+// and never download (copied from Cadence's CadenceEngines at 3edbb15), with
+// `ParakeetDictationRecognizer` for dictation on a `ParakeetEngine`. The only target that
 // imports FluidAudio, which is pinned exactly: its folder names, markers and loaders are what
 // the entries, the fetcher and the engines rely on.
 //
@@ -74,6 +84,7 @@ let package = Package(
     .library(name: "NoteTranscription", targets: ["NoteTranscription"]),
     .library(name: "SpeechTranscription", targets: ["SpeechTranscription"]),
     .library(name: "AppleSpeech", targets: ["AppleSpeech"]),
+    .library(name: "VoiceIO", targets: ["VoiceIO"]),
     .library(name: "SpeechSynthesis", targets: ["SpeechSynthesis"]),
     .library(name: "MLXTranscription", targets: ["MLXTranscription"]),
     .library(name: "FluidAudioEngines", targets: ["FluidAudioEngines"]),
@@ -99,6 +110,7 @@ let package = Package(
       ]),
     .target(name: "SpeechTranscription"),
     .target(name: "AppleSpeech", dependencies: ["SpeechTranscription"]),
+    .target(name: "VoiceIO"),
     .target(
       name: "SpeechSynthesis",
       dependencies: [
@@ -136,6 +148,7 @@ let package = Package(
     .testTarget(name: "SpeechTranscriptionTests", dependencies: ["SpeechTranscription"]),
     .testTarget(
       name: "AppleSpeechTests", dependencies: ["AppleSpeech", "SpeechTranscription"]),
+    .testTarget(name: "VoiceIOTests", dependencies: ["VoiceIO"]),
     .testTarget(
       name: "SpeechSynthesisTests", dependencies: ["AudioModels", "MLXSupport", "SpeechSynthesis"],
       resources: [.copy("Fixtures")]),
