@@ -1,4 +1,4 @@
-// swift-tools-version: 6.3
+// swift-tools-version: 6.4
 import PackageDescription
 
 // The machine-learning models Pochette, Pupitre and Cadence run on the device: which exist,
