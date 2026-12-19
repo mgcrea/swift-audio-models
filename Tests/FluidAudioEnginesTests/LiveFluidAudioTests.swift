@@ -213,8 +213,11 @@ struct LiveFluidAudioTests {
   }
 
   static func cosine(_ a: [Float], _ b: [Float]) -> Float {
-    let dot = zip(a, b).map(*).reduce(0, +)
-    let norms = sqrt(a.map { $0 * $0 }.reduce(0, +)) * sqrt(b.map { $0 * $0 }.reduce(0, +))
+    // Typed steps: as two expressions, the compiler on CI's runner gave up type-checking them.
+    let dot: Float = zip(a, b).reduce(0) { $0 + $1.0 * $1.1 }
+    let aa: Float = a.reduce(0) { $0 + $1 * $1 }
+    let bb: Float = b.reduce(0) { $0 + $1 * $1 }
+    let norms: Float = sqrt(aa) * sqrt(bb)
     return norms > 0 ? dot / norms : 0
   }
 
