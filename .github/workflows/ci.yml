@@ -12,7 +12,7 @@ jobs:
   # AppleSpeech, FluidAudioEngines, WhisperKitEngines) and VoiceIO run offline there; their live
   # suites are off without AUDIO_MODELS_LIVE, so nothing downloads and no microphone opens.
   test:
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v5
       - name: Show toolchain
@@ -24,7 +24,7 @@ jobs:
 
   # A gate rather than a suggestion: --strict turns every lint finding into a failure.
   lint:
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v5
       - name: Lint
