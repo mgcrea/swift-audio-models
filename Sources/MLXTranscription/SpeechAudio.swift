@@ -8,8 +8,9 @@ enum SpeechAudio {
 
   /// Any file AVFoundation reads, its channels averaged and resampled to 16 kHz, a block at a
   /// time: an hour of 48 kHz stereo never sits in memory at its own rate (1.4 GB), only the
-  /// result does (230 MB). `progress` hears the fraction read.
-  static func read(_ url: URL, progress: (Double) -> Void = { _ in }) throws -> [Float] {
+  /// result does (230 MB). `progress` hears the fraction read. Escaping because the block read
+  /// for each block is called from AVAudioConverter's input block, which is typed escaping.
+  static func read(_ url: URL, progress: @escaping (Double) -> Void = { _ in }) throws -> [Float] {
     let file: AVAudioFile
     do {
       file = try AVAudioFile(forReading: url)

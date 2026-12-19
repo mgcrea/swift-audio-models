@@ -198,15 +198,20 @@ struct PrecompiledCharsmap: Sendable {
   init(_ data: Data) throws {
     let bytes = [UInt8](data)
     guard bytes.count >= 4 else { throw CohereError.modelNotInitialized("Empty charsmap") }
-    let trieSize = Int(
-      UInt32(bytes[0]) | UInt32(bytes[1]) << 8 | UInt32(bytes[2]) << 16 | UInt32(bytes[3]) << 24)
+    // A typed function rather than one inline expression: CI's compiler gave up type-checking
+    // the shifts and ors in a closure.
+    func word(at offset: Int) -> UInt32 {
+      let b0 = UInt32(bytes[offset])
+      let b1 = UInt32(bytes[offset + 1]) << 8
+      let b2 = UInt32(bytes[offset + 2]) << 16
+      let b3 = UInt32(bytes[offset + 3]) << 24
+      return b0 | b1 | b2 | b3
+    }
+    let trieSize = Int(word(at: 0))
     guard trieSize % 4 == 0, 4 + trieSize <= bytes.count else {
       throw CohereError.modelNotInitialized("Malformed charsmap")
     }
-    units = stride(from: 4, to: 4 + trieSize, by: 4).map {
-      UInt32(bytes[$0]) | UInt32(bytes[$0 + 1]) << 8 | UInt32(bytes[$0 + 2]) << 16
-        | UInt32(bytes[$0 + 3]) << 24
-    }
+    units = stride(from: 4, to: 4 + trieSize, by: 4).map(word(at:))
     replacements = Array(bytes[(4 + trieSize)...])
   }
 
