@@ -23,6 +23,11 @@ enum SoloSpans {
   /// Enough to average out one bad span. The longest are taken, since they hold the most voice.
   static let limit = 20
 
+  /// Longest first; of two as long, the earlier.
+  private static func longestFirst(_ lhs: Span, _ rhs: Span) -> Bool {
+    lhs.duration != rhs.duration ? lhs.duration > rhs.duration : lhs.start < rhs.start
+  }
+
   /// For each speaker in `turns`, up to `limit` spans of `minimum` to `window` seconds where
   /// nobody else is talking, longest first. A speaker who never talks alone that long is left
   /// out, rather than given a voice measured from somebody else's.
@@ -38,11 +43,11 @@ enum SoloSpans {
     var result: [String: [Span]] = [:]
     for (key, own) in bySpeaker {
       let others = merged(bySpeaker.filter { $0.key != key }.flatMap(\.value))
-      let pieces = subtracting(others, from: own)
-        .filter { $0.duration >= minimum }
-        .flatMap { split($0, window: window) }
-        .sorted { $0.duration != $1.duration ? $0.duration > $1.duration : $0.start < $1.start }
-        .prefix(limit)
+      // In steps, with the order a named function: as one chain, the compiler on CI's runner
+      // gave up type-checking it.
+      let alone: [Span] = subtracting(others, from: own).filter { $0.duration >= minimum }
+      let windows: [Span] = alone.flatMap { split($0, window: window) }
+      let pieces = windows.sorted(by: longestFirst).prefix(limit)
       if !pieces.isEmpty { result[key] = Array(pieces) }
     }
     return result
