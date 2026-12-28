@@ -23,9 +23,14 @@ jobs:
           "AudioModelsTests|NoteTranscriptionTests|SpeechTranscriptionTests|AppleSpeechTests|VoiceIOTests|FluidAudioEnginesTests|WhisperKitEnginesTests"
 
   # A gate rather than a suggestion: --strict turns every lint finding into a failure.
+  # On Linux, because the formatter needs no Mac and GitHub's macOS runners are often out of
+  # machines. One pinned version, because --strict on two swift-format versions fails whenever
+  # they disagree about a file nobody touched: keep it the one the Mac's Xcode has
+  # (`xcrun swift-format --version`).
   lint:
-    runs-on: xcode-27
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
     steps:
       - uses: actions/checkout@v5
       - name: Lint
-        run: xcrun swift-format lint --strict --recursive Package.swift Sources Tests
+        run: swift format lint --strict --recursive Package.swift Sources Tests
